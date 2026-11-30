@@ -30,24 +30,24 @@ class _Missions(_FlightControl):
             target_system: int|None = None,
             mission_type: int = mavutil.mavlink.MAV_MISSION_TYPE_MISSION
         ) -> bool:
-        """Send a waypoint (or fence/rally item).
+        """Sends a single ``MISSION_ITEM_INT`` (waypoint, geofence, or rally item).
 
         Args:
-            waypoint_index (int): Waypoint ID (sequence number). Starts at zero. Must increment for each waypoint with no gaps (0,1,2,3,4).
-            frame (int): MAV_FRAME | Coordinate system of the waypoint.
-            command (int): MAV_CMD | Waypoint action.
-            param1 (float): param1 (depending on the command).
-            param2 (float): param2 (depending on the command).
-            param3 (float): param3 (depending on the command).
-            param4 (float): param4 (depending on the command).
-            x (float): Local: x position in meters, Global: latitude in degrees.
-            y (float): Local: y position in meters, Global: longitude in degrees.
-            z (float): Global: altitude in meters (relative or absolute, depending on the frame).
-            target_system (int): Target MAVLink system ID. Defaults to the master's ID.
-            mission_type (int): MAV_MISSION_TYPE. Default: MAV_MISSION_TYPE_MISSION.
+            waypoint_index (int): Sequence index starting at ``0`` with no gaps (``0, 1, 2, ...``).
+            frame (int): ``MAV_FRAME`` | Coordinate system of the item.
+            command (int): ``MAV_CMD`` | Action to execute.
+            param1 (float): Command-specific ``param1``.
+            param2 (float): Command-specific ``param2``.
+            param3 (float): Command-specific ``param3``.
+            param4 (float): Command-specific ``param4``.
+            x (float): Local X position in meters, or global latitude in degrees.
+            y (float): Local Y position in meters, or global longitude in degrees.
+            z (float): Altitude in meters (relative or absolute, depending on ``frame``).
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the item was sent, ``False`` otherwise.
         """
         self.logger.debug("Sending waypoint..")
         if self.mission_ended:
@@ -109,16 +109,17 @@ class _Missions(_FlightControl):
             target_system: int|None = None,
             mission_type: int = mavutil.mavlink.MAV_MISSION_TYPE_MISSION
         ) -> bool:
-        """Inform the flight controller of the number of mission/fence/rally items that will be sent.
-        Must be sent before each mission.
+        """Informs the flight controller of the number of mission/fence/rally items to upload (``MISSION_COUNT``).
+
+        Must be sent at the start of a manual mission upload sequence.
 
         Args:
-            number_waypoints (int): Number of waypoints.
-            target_system (int): Target MAVLink system ID.
-            mission_type (int): MAV_MISSION_TYPE. Default: MAV_MISSION_TYPE_MISSION.
+            number_waypoints (int): Total number of items to upload.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
         """
         self.logger.debug("Sending waypoint count..")
         if self.mission_ended:
@@ -147,15 +148,15 @@ class _Missions(_FlightControl):
             mission_type: int = mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
             **kwargs
         ) -> bool:
-        """Delete all stored items of a given mission type (mission, geofence, or rally points).
+        """Deletes all stored items of a given mission type (mission, geofence, or rally points) via ``MISSION_CLEAR_ALL``.
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            mission_type (int): MAV_MISSION_TYPE. Default: MAV_MISSION_TYPE_MISSION.
-            **timeout (float|None): Timeout while waiting for the ack. Default: 2.
+            mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
+            **timeout (float|None): Timeout in seconds while waiting for ``MISSION_ACK``. Default: ``2``.
 
         Returns:
-            bool: Result of the request.
+            bool: ``True`` if the clear request was accepted, ``False`` otherwise.
         """
         self.logger.debug("Deleting waypoints..")
         timeout = kwargs.get('timeout', 2)
@@ -220,8 +221,8 @@ class _Missions(_FlightControl):
                   ``(command, x, y, z, frame, param1, param2, param3, param4)``.
             clear_existing (bool): Whether to clear existing items of ``mission_type`` on the flight controller before uploading. Default: True.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            mission_type (int): MAV_MISSION_TYPE. Default: MAV_MISSION_TYPE_MISSION.
-            **timeout (float|None): Overall timeout in seconds for the upload handshake. 0 means no wait (returns False). None means no overall timeout. Default: 15.0.
+            mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
+            **timeout (float|None): Overall timeout in seconds for the upload handshake. ``0`` skips waiting (returns ``False``). ``None`` means no overall timeout. Default: ``15.0``.
             **retry_timeout (float): Timeout in seconds before re-sending the last packet if no request/ack is received. Default: 1.5.
             **max_retries (int): Maximum consecutive retries per step on timeout. Default: 5.
 
@@ -724,8 +725,8 @@ class _Missions(_FlightControl):
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            mission_type (int): MAV_MISSION_TYPE. Default: MAV_MISSION_TYPE_MISSION.
-            **timeout (float|None): Overall timeout in seconds for the entire download. 0 means no wait (returns None). None means no timeout. Default: 15.
+            mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
+            **timeout (float|None): Overall timeout in seconds for the entire download. ``0`` skips waiting (returns ``None``). ``None`` means no timeout. Default: ``15``.
             **retry_timeout (float): Seconds to wait before retrying ``MISSION_REQUEST_LIST`` or ``MISSION_REQUEST_INT``. Default: 1.0.
             **max_retries (int): Maximum number of retries per protocol step before aborting. Default: 3.
 
@@ -859,7 +860,7 @@ class _Missions(_FlightControl):
             **max_retries (int): Max retries per step. Default: 3.
 
         Returns:
-            list[mavtypes.MissionItem]|None: List of ``MAV_CMD_NAV_RALLY_POINT`` items. [] if none stored, or None on error/timeout.
+            list[mavtypes.MissionItem]|None: List of ``MAV_CMD_NAV_RALLY_POINT`` items, ``[]`` if none stored, or ``None`` on error/timeout.
         """
         return self.download_mission(
             target_system=target_system,
@@ -1009,7 +1010,7 @@ class _Missions(_FlightControl):
             **max_retries (int): Max retries per step. Default: 3.
 
         Returns:
-            list[mavtypes.MissionItem]|None: List of geofence ``MissionItem`` objects. [] if none stored, or None on error/timeout.
+            list[mavtypes.MissionItem]|None: List of geofence ``MissionItem`` objects, ``[]`` if none stored, or ``None`` on error/timeout.
         """
         return self.download_mission(
             target_system=target_system,
@@ -1109,7 +1110,7 @@ class _Missions(_FlightControl):
 
         Args:
             filepath (str|os.PathLike): Destination file path. Format is inferred from extension if ``file_format`` is None.
-            file_format (str|None): Explicit format (``"waypoints"`` or ``"plan"``). Default: None (infer from extension).
+            file_format (str|None): Explicit format (``waypoints`` or ``plan``). Default: None (infer from extension).
             include_geofence (bool): When saving as ``.plan``, also download and include geofence items. Default: True.
             include_rally_points (bool): When saving as ``.plan``, also download and include rally points. Default: True.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
@@ -1223,15 +1224,15 @@ class _Missions(_FlightControl):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Start the mission. Currently implemented only for ArduPilot.
+        """Starts the uploaded mission using ``MAV_CMD_MISSION_START`` (currently implemented for ArduPilot).
 
         Args:
-            first_wp_tkoff (bool): Deprecated (will be removed soon, so do not use it). Still here for questions regarding backward compatibility.
+            first_wp_tkoff (bool): Deprecated parameter retained only for backwards compatibility (do not use).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout (float|None): Waiting timeout (used in several places). Default: 3.
+            **timeout (float|None): Waiting timeout in seconds for arming/ACK/mode checks. Default: ``3``.
 
         Returns:
-            bool: Whether the mission has started.
+            bool: ``True`` if the mission started successfully, ``False`` otherwise.
         """
         self.logger.info("Starting mission..")
         if first_wp_tkoff is not None:
@@ -1310,7 +1311,7 @@ class _Missions(_FlightControl):
             bool: True if the command was accepted by the flight controller, False otherwise.
 
         Note:
-            - Returns False if seq is out of range for the currently uploaded mission.
+            - Returns ``False`` if ``seq`` is out of range for the currently uploaded mission.
             - On ArduPilot, ``seq = -1`` is not supported; pass an explicit non-negative index.
             - On ArduPlane, jumping to a new waypoint clears crosstrack for the next leg and resumes a stopped ``AUTO`` mission.
         """
@@ -1375,19 +1376,19 @@ class _Missions(_FlightControl):
         """Aborts an autonomous landing and initiates a go-around maneuver using ``MAV_CMD_DO_GO_AROUND``.
 
         If the loaded mission contains a planned ``MAV_CMD_DO_GO_AROUND`` abort sequence, ArduPlane jumps to the closest one.
-        Otherwise it commands a pitch-up climb-out to the specified relative altitude (or default abort altitude if altitude==0 before repeating the landing approach.
+        Otherwise it commands a pitch-up climb-out to the specified relative altitude (or default abort altitude if ``altitude == 0``) before repeating the landing approach.
 
         Args:
-            altitude (float): Target climb-out altitude relative to HOME in meters. 0.0 uses the flight controller's default go-around/abort altitude. Default: 0.0.
+            altitude (float): Target climb-out altitude relative to HOME in meters. ``0.0`` uses the flight controller's default go-around/abort altitude. Default: ``0.0``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the go-around command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the go-around command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
             - Supported on ArduPlane (fixed-wing and QuadPlane).
-            - On ArduPlane, the aircraft must be in AUTO mode and actively executing a
+            - On ArduPlane, the aircraft must be in ``AUTO`` mode and actively executing a
               landing command (e.g., ``MAV_CMD_NAV_LAND`` or ``MAV_CMD_NAV_VTOL_LAND``) for
               this command to be accepted.
         """
@@ -1441,18 +1442,18 @@ class _Missions(_FlightControl):
         """Joins the closest leg of a mission return-path segment using ``MAV_CMD_DO_RETURN_PATH_START``.
 
         Commands the flight controller to find the closest waypoint/leg following a ``MAV_CMD_DO_RETURN_PATH_START`` marker (and preceding any landing sequence)
-        in the loaded mission, and switches to AUTO mode to follow that return corridor.
+        in the loaded mission, and switches to ``AUTO`` mode to follow that return corridor.
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
             - Supported on ArduPlane and ArduCopter.
-            - Fails (returns False) if no ``MAV_CMD_DO_RETURN_PATH_START`` segment with valid waypoints is present in the uploaded mission.
+            - Fails (returns ``False``) if no ``MAV_CMD_DO_RETURN_PATH_START`` segment with valid waypoints is present in the uploaded mission.
         """
         self.logger.info("Starting mission return path (DO_RETURN_PATH_START)..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1996,12 +1997,12 @@ class _Missions(_FlightControl):
         Args:
             filepath (str|os.PathLike): Output file path. Parent directories are created automatically.
             waypoints (list[mavtypes.MissionItem|dict|tuple]|mavtypes.MissionPlan): Flight mission items (or a ``MissionPlan`` returned by ``load_mission_file()``).
-            file_format (str|None): Output format: ``"waypoints"`` (QGC WPL 110) or ``"plan"`` (QGroundControl JSON). If None, inferred from ``filepath`` extension (``.waypoints``/``.txt``/``.fen``/``.ral`` or ``.plan``/``.json``).
+            file_format (str|None): Output format: ``waypoints`` (QGC WPL 110) or ``plan`` (QGroundControl JSON). If None, inferred from ``filepath`` extension (``.waypoints``/``.txt``/``.fen``/``.ral`` or ``.plan``/``.json``).
             geofence (list[mavtypes.MissionItem|dict|tuple]|None): Optional geofence items.
             rally_points (list[mavtypes.MissionItem|dict|tuple]|None): Optional rally points.
             home_position (mavtypes.HomePosition|tuple[float, float, float]|None): Optional planned HOME position ``(lat, lon, alt_msl)``.
-            firmware_type (int): MAV_AUTOPILOT value stored in ``.plan`` metadata. Default: ``MAV_AUTOPILOT_ARDUPILOTMEGA`` (3).
-            vehicle_type (int): MAV_TYPE value stored in ``.plan`` metadata. Default: ``MAV_TYPE_QUADROTOR`` (2).
+            firmware_type (int): ``MAV_AUTOPILOT`` value stored in ``.plan`` metadata. Default: ``MAV_AUTOPILOT_ARDUPILOTMEGA``.
+            vehicle_type (int): ``MAV_TYPE`` value stored in ``.plan`` metadata. Default: ``MAV_TYPE_QUADROTOR``.
             cruise_speed (float): Nominal cruise speed (m/s) stored in ``.plan`` metadata. Default: 15.0.
             hover_speed (float): Nominal hover speed (m/s) stored in ``.plan`` metadata. Default: 5.0.
 

@@ -19,16 +19,16 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Sets the position of a servo.
+        """Sets the PWM output of a servo channel using ``MAV_CMD_DO_SET_SERVO``.
 
         Args:
-            servo_channel (int): Servo channel.
-            pwm (int): PWM value (between 1000 and 2000. 1000=closed, 2000=open).
-            target_system (int|None): Target MAVLink system ID for the command. Defaults to the master's ID.
-            **timeout_ack (float|None): Acknowledgment wait time. Default: 2.
+            servo_channel (int): Servo channel number.
+            pwm (int): PWM value in microseconds (typically ``1000``-``2000``, e.g., ``1000`` = closed, ``2000`` = open).
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. Default: ``2``.
 
         Returns:
-            bool: Result of the operation.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
         """
         self.logger.debug("Setting servo..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -86,14 +86,14 @@ class _FlightControl(_System):
                 - ``PARACHUTE_ENABLE``: Enable automatic parachute release.
                 - ``PARACHUTE_RELEASE``: Immediately release the parachute (default).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
             - Supported on **ArduPilot** (requires firmware built with ``HAL_PARACHUTE_ENABLED``).
-            - On ArduPlane, ``PARACHUTE_RELEASE`` is rejected (returns False) if the parachute is disabled (``CHUTE_ENABLED = 0``), already released, or below ``CHUTE_ALT_MIN`` once airborne.
+            - On ArduPlane, ``PARACHUTE_RELEASE`` is rejected (returns ``False``) if the parachute is disabled (``CHUTE_ENABLED = 0``), already released, or below ``CHUTE_ALT_MIN`` once airborne.
             - On ArduPilot, releasing the parachute also automatically deploys the landing gear if ``AP_LANDINGGEAR_ENABLED``.
         """
         self.logger.info("Sending DO_PARACHUTE (action=%s)..", action)
@@ -154,16 +154,16 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Deploys or retracts the vehicle's landing gear.
+        """Deploys or retracts the vehicle's landing gear using ``MAV_CMD_AIRFRAME_CONFIGURATION``.
 
         Args:
-            deploy (bool): Target landing gear state: True to deploy (down), False to retract (up).
-            landing_gear_id (int): Landing gear instance ID (-1 for all landing gear, >= 0 for a specific gear). Default: -1.
+            deploy (bool): Target landing gear state: ``True`` to deploy (down), ``False`` to retract (up).
+            landing_gear_id (int): Landing gear instance ID (``-1`` for all landing gear, ``>= 0`` for a specific gear). Default: ``-1``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
             - Supported across ArduPilot vehicles when compiled with ``AP_LANDINGGEAR_ENABLED``.
@@ -226,17 +226,17 @@ class _FlightControl(_System):
             gimbal_device_id: int = 0,
             **kwargs
         ) -> bool:
-        """Sends a target GPS position.
+        """Commands the gimbal to track a target GPS position (ROI) using ``MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW`` / ROI.
 
         Args:
-            latitude (float): Latitude in degrees.
-            longitude (float): Longitude in degrees.
-            altitude (float): Absolute altitude (MSL) in meters.
-            gimbal_device_id (int): Component ID of gimbal device to address (or 1-6 for non-MAVLink gimbal), 0 for all gimbal device components.
-            **timeout_ack (float): ACK wait timeout in seconds. Default: 3.
+            latitude (float): Target latitude in degrees.
+            longitude (float): Target longitude in degrees.
+            altitude (float): Target absolute altitude (MSL) in meters.
+            gimbal_device_id (int): Component ID of the gimbal device to address (or ``1``-``6`` for a non-MAVLink gimbal; ``0`` for all gimbal device components). Default: ``0``.
+            **timeout_ack (float): ``COMMAND_ACK`` wait timeout in seconds. Default: ``3``.
 
         Returns:
-            bool: Result of the operation.
+            bool: ``True`` if the command was accepted, ``False`` otherwise.
         """
         # Function not tested but should work by changing the gimbal mode (function to implement)
         self.logger.debug("Setting Gimbal Target..")
@@ -287,20 +287,20 @@ class _FlightControl(_System):
             yaw_in_earth_frame: bool = True,
             **kwargs
         ) -> bool:
-        """Orients the gimbal.
+        """Orients the gimbal to the requested pitch/yaw angles and angular rates.
 
         Args:
-            pitch (float): Pitch angle (deg).
-            yaw (float): Yaw angle (deg).
-            pitch_rate (float): Pitch rotation speed (deg/s).
-            yaw_rate (float): Yaw rotation speed (deg/s).
-            lock_pitch (bool): True = lock pitch relative to the horizon.
-            lock_yaw (bool): True = lock yaw relative to North (earth frame).
-            yaw_in_earth_frame (bool): True = yaw expressed in Earth frame, otherwise vehicle frame.
-            **timeout_ack (float): Maximum wait time for ACK (seconds). Default: 3.
+            pitch (float): Target pitch angle (deg).
+            yaw (float): Target yaw angle (deg).
+            pitch_rate (float): Pitch rotation rate (deg/s).
+            yaw_rate (float): Yaw rotation rate (deg/s).
+            lock_pitch (bool): If ``True``, locks pitch relative to the horizon.
+            lock_yaw (bool): If ``True``, locks yaw relative to North (Earth frame).
+            yaw_in_earth_frame (bool): If ``True``, interprets ``yaw`` in Earth frame; otherwise vehicle frame.
+            **timeout_ack (float): Maximum wait time for ``COMMAND_ACK`` in seconds. Default: ``3``.
 
         Returns:
-            bool: True if ACK received (command accepted), False otherwise.
+            bool: ``True`` if ``COMMAND_ACK`` was accepted, ``False`` otherwise.
         """
         self.logger.debug("Setting Gimbal Angles..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -354,10 +354,10 @@ class _FlightControl(_System):
         """Sets the gimbal to retract position (no stabilization).
 
         Args:
-            **timeout_ack (float): Maximum wait time for ACK (seconds). Default: 3.
+            **timeout_ack (float): Maximum wait time for ``COMMAND_ACK`` in seconds. Default: ``3``.
 
         Returns:
-            bool: True if ACK received (command accepted), False otherwise.
+            bool: ``True`` if ``COMMAND_ACK`` was accepted, ``False`` otherwise.
         """
         self.logger.debug("Setting Gimbal Retract..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -394,13 +394,13 @@ class _FlightControl(_System):
         return bool(accepted)
 
     def set_gimbal_neutral(self, **kwargs) -> bool:
-        """Sets the gimbal to neutral position (roll=pitch=yaw=0).
+        """Sets the gimbal to neutral position (``roll = pitch = yaw = 0``).
 
         Args:
-            **timeout_ack (float): Maximum wait time for ACK (seconds). Default: 3.
+            **timeout_ack (float): Maximum wait time for ``COMMAND_ACK`` in seconds. Default: ``3``.
 
         Returns:
-            bool: True if ACK received (command accepted), False otherwise.
+            bool: ``True`` if ``COMMAND_ACK`` was accepted, ``False`` otherwise.
         """
         self.logger.debug("Setting Gimbal Neutral..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -440,21 +440,21 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> mavtypes.HomePosition:
-        """Requests and waits to receive the HOME position.
+        """Requests and waits to receive the vehicle's ``HOME_POSITION``.
 
         Args:
             target_system (int|None): Target MAVLink system ID for the request. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK wait timeout. 0 if no wait (returns NaN, NaN, NaN). None if no timeout. Default: 2.
-            **timeout_home_reception (float|None): Timeout for receiving the HOME position after ACK. 0 if no wait (returns NaN, NaN, NaN). None if no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``(NaN, NaN, NaN)``). ``None`` means no timeout. Default: ``2``.
+            **timeout_home_reception (float|None): Timeout in seconds for receiving ``HOME_POSITION`` after ACK. ``0`` skips waiting (returns ``(NaN, NaN, NaN)``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
             mavtypes.HomePosition:
-                - latitude_home (float): HOME latitude.
-                - longitude_home (float): HOME longitude.
-                - altitude_home (float): HOME altitude (MSL).
+                - latitude_home (float): HOME latitude in degrees.
+                - longitude_home (float): HOME longitude in degrees.
+                - altitude_home (float): HOME altitude (MSL) in meters.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``HOME_POSITION`` has been received.
         """
         self.logger.info("Requesting HOME..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -506,23 +506,23 @@ class _FlightControl(_System):
             yaw: float|None = None,
             target_system: int|None = None
         ) -> bool:
-        """Sets the HOME position.
+        """Sets the vehicle's HOME position using ``MAV_CMD_DO_SET_HOME``.
 
         Args:
-            latitude (float): HOME latitude in degrees.
-            longitude (float): HOME longitude in degrees.
-            altitude (float): HOME altitude (MSL) in meters.
-            roll (float|None): Roll (of the surface) in degrees [-180°; +180°].
-            pitch (float|None): Pitch (of the surface) in degrees [-90°; +90°].
-            yaw (float|None): Yaw in degrees [-180°; +180°].
+            latitude (float|None): HOME latitude in degrees.
+            longitude (float|None): HOME longitude in degrees.
+            altitude (float|None): HOME altitude (MSL) in meters.
+            roll (float|None): Surface roll in degrees (``[-180, +180]``).
+            pitch (float|None): Surface pitch in degrees (``[-90, +90]``).
+            yaw (float|None): Yaw in degrees (``[-180, +180]``).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the command was sent, ``False`` otherwise.
 
         Note:
-            - Set latitude/longitude/altitude to None if you do not want to specify a certain characteristic of the HOME position (uses the current drone value).
-            - Set roll/pitch/yaw to None if you do not want to specify a certain angle (uses the current drone value).
+            - Set ``latitude``, ``longitude``, or ``altitude`` to ``None`` to keep the vehicle's current value for that field.
+            - Set ``roll``, ``pitch``, or ``yaw`` to ``None`` to keep the vehicle's current angle.
         """
         self.logger.debug('Setting HOME..')
         if self.mission_ended:
@@ -577,13 +577,13 @@ class _FlightControl(_System):
         return True
 
     def set_home_current_pos(self, target_system: int|None = None) -> bool:
-        """Sets the HOME position to the current position.
+        """Sets the HOME position to the vehicle's current location using ``MAV_CMD_DO_SET_HOME``.
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the command was sent, ``False`` otherwise.
         """
         self.logger.debug('Setting HOME..')
         if self.mission_ended:
@@ -621,7 +621,7 @@ class _FlightControl(_System):
             altitude: float,
             target_system: int|None = None
         ) -> bool:
-        """Sets the drone's EKF origin.
+        """Sets the vehicle's EKF origin via ``SET_GPS_GLOBAL_ORIGIN``.
 
         Args:
             latitude (float): EKF origin latitude in degrees.
@@ -630,7 +630,7 @@ class _FlightControl(_System):
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
         """
         self.logger.debug('Setting EKF origin..')
         if self.mission_ended:
@@ -663,16 +663,16 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Arms the drone.
+        """Arms the vehicle using ``MAV_CMD_COMPONENT_ARM_DISARM``.
 
         Args:
-            force (bool): Whether to force arming or not.
+            force (bool): If ``True``, bypasses pre-arm safety checks (force arm). Default: ``False``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK wait timeout. 0 if no wait (returns False). None if no timeout. Default: 2.
-            **timeout_arming (float|None): Arming wait timeout. 0 if no wait after ACK (returns the ACK wait result as bool). None if no timeout. Default: 4.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
+            **timeout_arming (float|None): Arming wait timeout in seconds. ``0`` skips waiting after ACK (returns the ACK result as ``bool``). ``None`` means no timeout. Default: ``4``.
 
         Returns:
-            bool: Whether the drone was armed or not.
+            bool: ``True`` if the vehicle was armed, ``False`` otherwise.
         """
         self.logger.info("Arming..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -761,16 +761,16 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Disarms the drone.
+        """Disarms the vehicle using ``MAV_CMD_COMPONENT_ARM_DISARM``.
 
         Args:
-            force (bool): Whether to force disarming or not.
+            force (bool): If ``True``, forces disarming even in flight (emergency). Default: ``False``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK wait timeout. 0 if no wait (returns False). None if no timeout. Default: 2.
-            **timeout_disarming (float|None): Disarming wait timeout. 0 if no wait after ACK (returns the ACK wait result as bool). None if no timeout. Default: 4.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
+            **timeout_disarming (float|None): Disarming wait timeout in seconds. ``0`` skips waiting after ACK (returns the ACK result as ``bool``). ``None`` means no timeout. Default: ``4``.
 
         Returns:
-            bool: Whether the drone was disarmed or not.
+            bool: ``True`` if the vehicle was disarmed, ``False`` otherwise.
         """
         self.logger.info("Disarming..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -827,16 +827,16 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Changes the flight mode.
+        """Changes the vehicle's flight mode using ``MAV_CMD_DO_SET_MODE``.
 
         Args:
-            mode (str|int|tuple[int, int, int]): Flight mode. str: mode name. int: mode ID on ArduPilot. tuple[int, int, int]: (MAV_MODE_FLAG, Custom Main Mode, Custom Sub Mode) on PX4.
+            mode (str|int|tuple[int, int, int]): Target flight mode: mode name (``str``, e.g., ``GUIDED``), ArduPilot mode ID (``int``), or PX4 ``(MAV_MODE_FLAG, custom_main_mode, custom_sub_mode)`` tuple.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK wait timeout. 0 if no wait (returns False). None if no timeout. Default: 2.
-            **timeout_set_mode (float|None): Mode change wait timeout. 0 if no wait (returns the ACK wait result as bool). None if no timeout. Default: 4.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
+            **timeout_set_mode (float|None): Mode change wait timeout in seconds. ``0`` skips waiting (returns the ACK result as ``bool``). ``None`` means no timeout. Default: ``4``.
 
         Returns:
-            bool: Whether the mode was changed or not.
+            bool: ``True`` if the mode change succeeded, ``False`` otherwise.
         """
         self.logger.info("Setting Mode..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -926,20 +926,20 @@ class _FlightControl(_System):
             yaw: float = math.nan,
             target_system: int|None = None
         ) -> bool:
-        """Sets the GPS target position.
+        """Sends a GPS position setpoint via ``SET_POSITION_TARGET_GLOBAL_INT``.
 
         Args:
-            latitude (float): Latitude (deg).
-            longitude (float): Longitude (deg).
-            relative_altitude (float): Relative altitude (m).
-            yaw (float): Target position yaw (rad).
+            latitude (float): Target latitude (deg).
+            longitude (float): Target longitude (deg).
+            relative_altitude (float): Target altitude relative to HOME (m).
+            yaw (float): Target yaw angle (rad). Default: ``NaN`` (ignored).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
 
         Note:
-            Set yaw to NaN if no yaw is specified.
+            Set ``yaw`` to ``NaN`` if no specific heading is required.
         """
         self.logger.debug("Setting GPS position target..")
         if self.mission_ended:
@@ -993,20 +993,20 @@ class _FlightControl(_System):
             yaw: float = math.nan,
             target_system: int|None = None
         ) -> bool:
-        """Sets the local target position.
+        """Sends a local NED position setpoint via ``SET_POSITION_TARGET_LOCAL_NED``.
 
         Args:
-            x (float): North (m).
-            y (float): East (m).
-            z (float): Down (m).
-            yaw (float): Target position yaw (rad).
+            x (float): Target North coordinate (m).
+            y (float): Target East coordinate (m).
+            z (float): Target Down coordinate (m).
+            yaw (float): Target yaw angle (rad). Default: ``NaN`` (ignored).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
 
         Note:
-            Set yaw to NaN if no yaw is specified.
+            Set ``yaw`` to ``NaN`` if no specific heading is required.
         """
         self.logger.debug("Setting local position target..")
         if self.mission_ended:
@@ -1058,17 +1058,17 @@ class _FlightControl(_System):
             yaw: float = math.nan,
             target_system: int|None = None
         ) -> bool:
-        """Sets the drone's velocity.
+        """Sends a local NED velocity setpoint via ``SET_POSITION_TARGET_LOCAL_NED``.
 
         Args:
             vx (float): Velocity towards North in m/s.
             vy (float): Velocity towards East in m/s.
             vz (float): Velocity downwards in m/s.
-            yaw (float): Target position yaw (rad).
+            yaw (float): Target yaw angle (rad). Default: ``NaN`` (ignored).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
         """
         self.logger.debug("Setting speed..")
         if self.mission_ended:
@@ -1119,30 +1119,30 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Changes the vehicle's target speed and/or throttle setpoint using MAV_CMD_DO_CHANGE_SPEED.
+        """Changes the vehicle's target speed and/or throttle setpoint using ``MAV_CMD_DO_CHANGE_SPEED``.
 
         The value persists until it is overridden or there is a flight mode change.
 
         Args:
-            speed (float): Target speed in m/s (-1.0 indicates no change, -2.0 on ArduPlane restores default airspeed).
+            speed (float): Target speed in m/s (``-1.0`` indicates no change; ``-2.0`` on ArduPlane restores default airspeed).
 
-                - On ArduCopter: must be strictly positive (> 0).
-                - On ArduPlane (``SPEED_TYPE_AIRSPEED``): must be within ``[AIRSPEED_MIN, AIRSPEED_MAX]``, or -2.0.
+                - On ArduCopter: must be strictly positive (``> 0``).
+                - On ArduPlane (``SPEED_TYPE_AIRSPEED``): must be within ``[AIRSPEED_MIN, AIRSPEED_MAX]``, or ``-2.0``.
             speed_type (int): ``SPEED_TYPE`` | Type of speed controlled by ``speed``:
 
-                - ``SPEED_TYPE_AIRSPEED`` (0): Airspeed (treated as groundspeed on ArduCopter for GCS compatibility).
-                - ``SPEED_TYPE_GROUNDSPEED`` (1): Groundspeed (horizontal NE speed on ArduCopter, min groundspeed on ArduPlane).
-                - ``SPEED_TYPE_CLIMB_SPEED`` (2): Climb speed (ArduCopter only).
-                - ``SPEED_TYPE_DESCENT_SPEED`` (3): Descent speed (ArduCopter only).
-            throttle (float): Target throttle percentage in (0, 100] (-1.0 indicates no change). Used on ArduPlane when speed is not changed.
+                - ``SPEED_TYPE_AIRSPEED``: Airspeed (treated as groundspeed on ArduCopter for GCS compatibility).
+                - ``SPEED_TYPE_GROUNDSPEED``: Groundspeed (horizontal NE speed on ArduCopter, min groundspeed on ArduPlane).
+                - ``SPEED_TYPE_CLIMB_SPEED``: Climb speed (ArduCopter only).
+                - ``SPEED_TYPE_DESCENT_SPEED``: Descent speed (ArduCopter only).
+            throttle (float): Target throttle percentage in ``(0, 100]`` (``-1.0`` indicates no change). Used on ArduPlane when speed is not changed.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK wait timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            On ArduPlane, the vehicle must be in GUIDED or AUTO mode for this command to be accepted.
+            On ArduPlane, the vehicle must be in ``GUIDED`` or ``AUTO`` mode for this command to be accepted.
         """
         self.logger.debug("Sending DO_CHANGE_SPEED..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1565,27 +1565,27 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Commands the vehicle to reposition to a specific 3D GPS location using MAV_CMD_DO_REPOSITION.
+        """Commands the vehicle to reposition to a specific 3D GPS location using ``MAV_CMD_DO_REPOSITION``.
 
         Args:
-            latitude (float): Target latitude in degrees. Set to 0 or NaN to hold the current latitude.
-            longitude (float): Target longitude in degrees. Set to 0 or NaN to hold the current longitude.
-            altitude (float): Target altitude in meters (interpreted according to frame). Set to 0 or NaN to hold the current altitude.
-            frame (int): MAV_FRAME | Coordinate and altitude reference frame:
+            latitude (float): Target latitude in degrees. Set to ``0`` or ``NaN`` to hold the current latitude.
+            longitude (float): Target longitude in degrees. Set to ``0`` or ``NaN`` to hold the current longitude.
+            altitude (float): Target altitude in meters (interpreted according to ``frame``). Set to ``0`` or ``NaN`` to hold the current altitude.
+            frame (int): ``MAV_FRAME`` | Coordinate and altitude reference frame:
 
-                - ``MAV_FRAME_GLOBAL`` (0): Altitude (MSL).
-                - ``MAV_FRAME_GLOBAL_RELATIVE_ALT`` (3): Altitude relative to the HOME position.
-                - ``MAV_FRAME_GLOBAL_TERRAIN_ALT`` (10): Altitude relative to terrain height (requires rangefinder or terrain database).
-            speed (float): Desired ground speed in m/s (-1.0 or 0.0 uses the vehicle's default waypoint speed).
-            loiter_radius (float): [Fixed-Wing only] Loiter radius in meters around the target point (0.0 uses the default Flight Controller parameter).
-            ccw (bool): [Fixed-Wing only] Counter-clockwise loiter direction (False = clockwise, True = counter-clockwise). Note: If ccw is used on ArduPlane, it overrides yaw parameter.
-            yaw (float): Target yaw in radians (NaN to let the autopilot control heading). Ignored on ArduPlane if ccw is used.
+                - ``MAV_FRAME_GLOBAL``: Altitude (MSL).
+                - ``MAV_FRAME_GLOBAL_RELATIVE_ALT``: Altitude relative to the HOME position.
+                - ``MAV_FRAME_GLOBAL_TERRAIN_ALT``: Altitude relative to terrain height (requires rangefinder or terrain database).
+            speed (float): Desired ground speed in m/s (``-1.0`` or ``0.0`` uses the vehicle's default waypoint speed).
+            loiter_radius (float): [Fixed-Wing only] Loiter radius in meters around the target point (``0.0`` uses the default autopilot parameter).
+            ccw (bool): [Fixed-Wing only] Counter-clockwise loiter direction (``False`` = clockwise, ``True`` = counter-clockwise). Overrides ``yaw`` on ArduPlane.
+            yaw (float): Target yaw in radians (``NaN`` to let the autopilot control heading). Ignored on ArduPlane when ``ccw`` is used.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **force_guided (bool): Switch to Guided/Hold mode before sending the command. Default: False.
-            **timeout_ack (float|None): ACK wait timeout. 0 if no wait (returns False). None if no timeout. Default: 2.
+            **force_guided (bool): Switch to ``GUIDED`` / ``HOLD`` mode before sending the command. Default: ``False``.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted, False otherwise.
+            bool: ``True`` if the command was accepted, ``False`` otherwise.
         """
         self.logger.debug("Sending DO_REPOSITION..")
         force_guided = kwargs.get('force_guided', False)
@@ -2449,12 +2449,12 @@ class _FlightControl(_System):
             time.sleep(0.1) # 10 Hz
 
     def send_landing_target(self, x: float, y: float, z: float):
-        """Send a landing target request. Movements are in the drone's BODY frame.
+        """Sends a precision landing target observation via ``LANDING_TARGET`` in the vehicle's ``BODY`` frame.
 
         Args:
-            x (float): Front (+) / Back (-) (m)
-            y (float): Right (+) / Left (-) (m)
-            z (float): Down (+) / Up (-) (m)
+            x (float): Front (``+``) / Back (``-``) offset in meters.
+            y (float): Right (``+``) / Left (``-``) offset in meters.
+            z (float): Down (``+``) / Up (``-``) offset in meters.
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send a landing target")
@@ -2491,18 +2491,18 @@ class _FlightControl(_System):
         ) -> bool:
         """Triggers an autonomous mission landing sequence using ``MAV_CMD_DO_LAND_START``.
 
-        Commands the flight controller to jump to the closest ``MAV_CMD_DO_LAND_START`` marker in the loaded mission and switch to AUTO mode to execute the landing pattern.
+        Commands the flight controller to jump to the closest ``MAV_CMD_DO_LAND_START`` marker in the loaded mission and switch to ``AUTO`` mode to execute the landing pattern.
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Supported on ArduPlane and ArduCopter (4.2+, switches to AUTO / AUTO_RTL).
-            - Fails (returns False) if no ``MAV_CMD_DO_LAND_START`` marker is present in the uploaded mission.
+            - Supported on ArduPlane and ArduCopter (4.2+, switches to ``AUTO`` / ``AUTO_RTL``).
+            - Fails (returns ``False``) if no ``MAV_CMD_DO_LAND_START`` marker is present in the uploaded mission.
             - If multiple ``MAV_CMD_DO_LAND_START`` markers exist in the mission, ArduPilot chooses the closest one
               in 3D (latitude, longitude, altitude) to the vehicle's current location (or uses the
               coordinates of the following waypoint if the marker's coordinates are 0).

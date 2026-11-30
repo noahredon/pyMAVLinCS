@@ -20,15 +20,15 @@ class _System(_Core):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Reboot the autopilot.
+        """Reboots the autopilot using ``MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN``.
 
         Args:
-            force (bool): Whether to perform a forced reboot (not recommended; for reference only).
-            target_system (int|None): Target MAVLink system ID.
-            **timeout_ack (float|None): ACK waiting timeout. Default: 2.
+            force (bool): Whether to perform a forced reboot (not recommended; for reference only). Default: ``False``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. Default: ``2``.
 
         Returns:
-            bool: Result of the operation.
+            bool: ``True`` if the reboot command was accepted, ``False`` otherwise.
         """
         self.logger.debug("Rebooting..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -84,15 +84,15 @@ class _System(_Core):
         """Requests and returns the value of a flight controller parameter.
 
         Args:
-            parameter (str): Parameter name (1 to 16 ASCII characters, e.g., 'PILOT_THR_FILT' or 'WPNAV_SPEED').
-            use_cache (bool): If True and the parameter has already been received, returns the cached value immediately without sending a network request. Default: False.
+            parameter (str): Parameter name (1 to 16 ASCII characters, e.g., ``PILOT_THR_FILT`` or ``WPNAV_SPEED``).
+            use_cache (bool): If ``True`` and the parameter has already been received, returns the cached value immediately without sending a network request. Default: ``False``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout (float|None): Overall timeout in seconds while waiting for PARAM_VALUE. 0 means no wait (returns cached value if use_cache=True, else NaN). None means no overall timeout. Default: 2.0.
-            **retry_timeout (float): Timeout in seconds before re-sending PARAM_REQUEST_READ if no response is received. Default: 0.5.
-            **max_retries (int): Maximum consecutive retries on timeout. Default: 3.
+            **timeout (float|None): Overall timeout in seconds while waiting for ``PARAM_VALUE``. ``0`` skips waiting (returns cached value if ``use_cache=True``, else ``NaN``). ``None`` means no overall timeout. Default: ``2.0``.
+            **retry_timeout (float): Timeout in seconds before re-sending ``PARAM_REQUEST_READ`` if no response is received. Default: ``0.5``.
+            **max_retries (int): Maximum consecutive retries on timeout. Default: ``3``.
 
         Returns:
-            float: Parameter value, or NaN if unavailable or timed out.
+            float: Parameter value, or ``NaN`` if unavailable or timed out.
         """
         self.logger.debug("Getting parameter %s..", parameter)
         timeout = kwargs.get('timeout', 2.0)
@@ -172,13 +172,13 @@ class _System(_Core):
             time.sleep(0.02)
 
     def request_all_parameters(self, target_system: int|None = None) -> bool:
-        """Requests the flight controller to stream all its parameters so they are cached.
+        """Requests the flight controller to stream all its parameters (``PARAM_REQUEST_LIST``) so they are cached.
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: True if the request was sent, False otherwise.
+            bool: ``True`` if the request was sent, ``False`` otherwise.
         """
         self.logger.debug("Requesting all parameters..")
         if self.mission_ended:
@@ -205,20 +205,20 @@ class _System(_Core):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Modifies a flight controller parameter and waits for PARAM_VALUE confirmation.
+        """Modifies a flight controller parameter and waits for ``PARAM_VALUE`` confirmation.
 
         Args:
             parameter (str): Parameter name (1 to 16 ASCII characters).
             value (float|int): Desired parameter value.
-            param_type (int): MAV_PARAM_TYPE | Parameter type (default: MAV_PARAM_TYPE_REAL32).
+            param_type (int): ``MAV_PARAM_TYPE`` parameter type. Default: ``MAV_PARAM_TYPE_REAL32``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): Timeout in seconds while waiting for the confirming PARAM_VALUE. 0 means no wait after sending (returns True immediately). None means no overall timeout. Default: 2.0.
-            **retry_timeout (float): Timeout in seconds before re-sending PARAM_SET if no PARAM_VALUE is received. Default: 0.5.
-            **max_retries (int): Maximum consecutive retries on timeout. Default: 3.
-            **tolerance (float): Relative/absolute tolerance when verifying the confirmed parameter value. Default: 1e-4.
+            **timeout_ack (float|None): Timeout in seconds while waiting for the confirming ``PARAM_VALUE``. ``0`` skips waiting after sending (returns ``True`` immediately). ``None`` means no overall timeout. Default: ``2.0``.
+            **retry_timeout (float): Timeout in seconds before re-sending ``PARAM_SET`` if no ``PARAM_VALUE`` is received. Default: ``0.5``.
+            **max_retries (int): Maximum consecutive retries on timeout. Default: ``3``.
+            **tolerance (float): Relative/absolute tolerance when verifying the confirmed parameter value. Default: ``1e-4``.
 
         Returns:
-            bool: True if the parameter was set and confirmed (or sent when timeout_ack=0), False otherwise.
+            bool: ``True`` if the parameter was set and confirmed (or sent when ``timeout_ack=0``), ``False`` otherwise.
         """
         # Note: some parameters require a reboot to take effect (check Mission Planner when changing them manually)
         self.logger.debug("Writing parameter %s = %s..", parameter, value)
@@ -313,10 +313,10 @@ class _System(_Core):
             time.sleep(0.02)
 
     def send_timesync(self) -> bool:
-        """Sends a TIMESYNC in broadcast to obtain connection latencies.
-        
+        """Broadcasts a ``TIMESYNC`` message to measure one-way connection latencies.
+
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
         """
         self.logger.debug("Sending TIMESYNC..")
         if self.mission_ended:
@@ -329,15 +329,15 @@ class _System(_Core):
             severity: int = 7,
             msg_id: int = 0
         ) -> bool:
-        """Send a STATUSTEXT message.
+        """Sends a ``STATUSTEXT`` message (automatically split into chunks when longer than 50 bytes).
 
         Args:
-            text (str): Text to send.
-            severity (int): Severity level.
-            msg_id (int): STATUSTEXT ID.
+            text (str): Text message to send.
+            severity (int): ``MAV_SEVERITY`` severity level. Default: ``MAV_SEVERITY_INFO``.
+            msg_id (int): ``STATUSTEXT`` chunk group identifier. Default: ``0``.
 
         Returns:
-            bool: True if the STATUSTEXT was sent, False otherwise.
+            bool: ``True`` if the ``STATUSTEXT`` was sent, ``False`` otherwise.
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send a STATUSTEXT")
@@ -371,14 +371,14 @@ class _System(_Core):
         return True
 
     def send_named_value_int(self, value: int, name = ""):
-        """Send a NAMED_VALUE_INT message.
+        """Sends a ``NAMED_VALUE_INT`` message.
 
         Args:
-            value (int): Value.
-            name (str): Name.
+            value (int): Integer payload value.
+            name (str): Key name (up to 10 ASCII characters).
 
         Returns:
-            bool: True if the NAMED_VALUE_INT was sent, False otherwise.
+            bool: ``True`` if the ``NAMED_VALUE_INT`` was sent, ``False`` otherwise.
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send a NAMED_VALUE_INT")
@@ -399,13 +399,13 @@ class _System(_Core):
         return True
 
     def send_mcc(self, mcc: MCC) -> bool:
-        """Send an MCC message.
+        """Sends an ``MCC`` (Mission Control Code) via ``NAMED_VALUE_INT``.
 
         Args:
-            mcc (MCC): MCC object.
+            mcc (MCC): ``MCC`` object to transmit.
 
         Returns:
-            bool: True if the MCC was sent, False otherwise.
+            bool: ``True`` if the ``MCC`` was sent, ``False`` otherwise.
         """
         self.logger.debug("Sending MCC..")
         mcc_sent = self.send_named_value_int(value=mcc.value, name="MCC")
@@ -416,36 +416,36 @@ class _System(_Core):
         return mcc_sent
 
     def check_mcc(self, mcc: MCC) -> bool:
-        """Check if an MCC has been received.
+        """Checks whether a specific ``MCC`` has been received.
 
         Args:
-            mcc (MCC): MCC to wait for.
+            mcc (MCC): ``MCC`` to check for.
 
         Returns:
-            bool: True if the MCC is present, False otherwise.
+            bool: ``True`` if the ``MCC`` is present in the received set, ``False`` otherwise.
         """
         return bool(mcc in self.mcc)
 
     def delete_mcc(self, mcc: MCC):
-        """Delete the MCC.
+        """Removes an ``MCC`` from the received set.
 
         Args:
-            mcc (MCC): MCC to delete.
+            mcc (MCC): ``MCC`` to remove.
         """
         self.mcc.discard(mcc)
 
     def wait_motors_armed(self, source_system: int|None = None, timeout: float|None = 4) -> bool|None:
-        """Wait for the motors to be armed.
+        """Waits until the vehicle's motors are armed.
 
         Args:
-            source_system (int|None): MAVLink source ID to wait for. Defaults to the master's ID.
-            timeout (float|None): Armament waiting timeout. 0 means no wait (returns None). None means no timeout.
+            source_system (int|None): MAVLink source system ID to monitor. Defaults to the master's ID.
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: Whether the motors are armed or not.
+            bool|None: ``True`` once motors are armed, ``False`` if timed out, or ``None`` if ``mission_ended`` or no data was received.
 
         Note:
-            Returns None if the mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no ``HEARTBEAT`` data is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for armament")
@@ -469,17 +469,17 @@ class _System(_Core):
             time.sleep(0.05)
 
     def wait_motors_disarmed(self, source_system: int|None = None, timeout: float|None = 4) -> bool|None:
-        """Wait for the motors to be disarmed.
+        """Waits until the vehicle's motors are disarmed.
 
         Args:
-            source_system (int|None): MAVLink source ID to wait for. Defaults to the master's ID.
-            timeout (float|None): Disarm waiting timeout. 0 means no wait (returns None). None means no timeout.
+            source_system (int|None): MAVLink source system ID to monitor. Defaults to the master's ID.
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: Whether the motors are disarmed or not.
+            bool|None: ``True`` once motors are disarmed, ``False`` if timed out, or ``None`` if ``mission_ended`` or no data was received.
 
         Note:
-            Returns None if the mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no ``HEARTBEAT`` data is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for disarmament")
@@ -507,18 +507,18 @@ class _System(_Core):
             source_system: int|None = None,
             timeout: float|None = 4
         ) -> bool|None:
-        """Wait for a flight mode change.
+        """Waits until the vehicle enters the target flight mode.
 
         Args:
-            mode (str|int|tuple[int, int, int]): Flight mode. str: mode name. int: mode ID on ArduPilot. tuple[int, int, int]: (MAV_MODE_FLAG, Custom Main Mode, Custom Sub Mode) on PX4.
-            source_system (int|None): MAVLink source ID to wait for. Defaults to the master's ID.
-            timeout (float|None): Mode change waiting timeout. 0 means no wait (returns None). None means no timeout.
+            mode (str|int|tuple[int, int, int]): Target flight mode: mode name (``str``), ArduPilot mode ID (``int``), or PX4 ``(MAV_MODE_FLAG, custom_main_mode, custom_sub_mode)`` tuple.
+            source_system (int|None): MAVLink source system ID to monitor. Defaults to the master's ID.
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: True if mode changed, False otherwise.
+            bool|None: ``True`` if the mode matched, ``False`` if timed out, or ``None`` if ``mission_ended`` or no data was received.
 
         Note:
-            Returns None if mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no ``HEARTBEAT`` data is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for mode change")
@@ -585,17 +585,17 @@ class _System(_Core):
             time.sleep(0.05)
 
     def wait_gps_3d_fix(self, source_system: int|None = None, timeout: float|None = None) -> bool|None:
-        """Wait for a GPS 3D fix.
+        """Waits until the vehicle achieves a 3D GPS fix.
 
         Args:
-            source_system (int|None): MAVLink source ID to wait for. Defaults to the master's ID.
-            timeout (float|None): GPS fix waiting timeout. 0 means no wait (returns None). None means no timeout.
+            source_system (int|None): MAVLink source system ID to monitor. Defaults to the master's ID.
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: True if GPS 3D fix is achieved, False otherwise.
+            bool|None: ``True`` if a 3D GPS fix is achieved, ``False`` if timed out, or ``None`` if ``mission_ended`` or no data was received.
 
         Note:
-            Returns None if the mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no ``GPS_RAW_INT`` data is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for GPS 3D fix")
@@ -626,21 +626,21 @@ class _System(_Core):
             radius_acceptance: float = 1,
             timeout: float|None = None
         ) -> bool|None:
-        """Wait to reach a certain distance between the flight controller and a GPS point.
+        """Waits until the vehicle is within ``radius_acceptance`` meters of a target GPS point.
 
         Args:
-            lat (float): Latitude of the GPS point (degrees).
-            lon (float): Longitude of the GPS point (degrees).
-            relative_alt (float|None): Relative altitude of the GPS point (meters).
-            alt (float|None): Absolute altitude (MSL) of the GPS point (meters).
-            radius_acceptance (float): Distance threshold to consider reached.
-            timeout (float|None): Proximity waiting timeout. 0 means no wait (returns None). None means no timeout.
+            lat (float): Latitude of the target GPS point (degrees).
+            lon (float): Longitude of the target GPS point (degrees).
+            relative_alt (float|None): Optional relative altitude of the target point (meters).
+            alt (float|None): Optional absolute altitude (MSL) of the target point (meters).
+            radius_acceptance (float): Distance threshold in meters to consider the point reached.
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: True if within proximity, False otherwise.
+            bool|None: ``True`` if within proximity, ``False`` if timed out, or ``None`` if ``mission_ended`` or no GPS data was received.
 
         Note:
-            Returns None if the mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no GPS data is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for proximity")
@@ -677,20 +677,20 @@ class _System(_Core):
             radius_acceptance: float = 1,
             timeout: float|None = None
         ) -> bool|None:
-        """Wait to reach a certain distance between the flight controller and local coordinates.
+        """Waits until the vehicle is within ``radius_acceptance`` meters of a local NED point.
 
         Args:
-            x (float): North (m).
-            y (float): East (m).
-            z (float|None): Down (m).
-            radius_acceptance (float): Distance threshold to consider reached.
-            timeout (float|None): Proximity waiting timeout. 0 means no wait (returns None). None means no timeout.
+            x (float): North coordinate (m).
+            y (float): East coordinate (m).
+            z (float|None): Optional Down coordinate (m).
+            radius_acceptance (float): Distance threshold in meters to consider the point reached.
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: True if within proximity, False otherwise.
+            bool|None: ``True`` if within proximity, ``False`` if timed out, or ``None`` if ``mission_ended`` or no local position data was received.
 
         Note:
-            Returns None if the mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no local position data is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for proximity")
@@ -720,11 +720,11 @@ class _System(_Core):
             time.sleep(0.05)
 
     def wait_for_home(self, source_system: int|None = None, timeout: float|None = None) -> mavtypes.HomePosition:
-        """Wait to receive the HOME position.
+        """Waits to receive a ``HOME_POSITION`` message.
 
         Args:
-            source_system (int|None): MAVLink source ID to wait for. Defaults to the master's ID.
-            timeout (float|None): Reception waiting timeout. 0 means no wait (returns NaN, NaN, NaN). None means no timeout.
+            source_system (int|None): MAVLink source system ID to monitor. Defaults to the master's ID.
+            timeout (float|None): Reception waiting timeout in seconds. ``0`` skips waiting (returns ``(NaN, NaN, NaN)``). ``None`` means no timeout.
 
         Returns:
             mavtypes.HomePosition:
@@ -733,7 +733,7 @@ class _System(_Core):
                 - altitude_home (float): HOME altitude (MSL, m).
 
         Note:
-            All returned values are NaN if the mission ended or no data received (after timeout).
+            All returned values are ``NaN`` if ``mission_ended`` is ``True`` or no ``HOME_POSITION`` is received before ``timeout``.
         """
         start_time = time.time() - 0.01 # Small 10 ms tolerance
 
@@ -779,18 +779,18 @@ class _System(_Core):
             source_system: int|None = None,
             timeout: float|None = 2
         ) -> bool|None:
-        """Wait to receive a specific MISSION_ACK and check if it was accepted.
+        """Waits to receive a ``MISSION_ACK`` and checks whether it was accepted.
 
         Args:
-            mission_type (int|None): MAV_MISSION_TYPE | Type of mission. None means any type.
-            source_system (int|None): MAVLink source ID of the MISSION_ACK. Defaults to master's target_system.
-            timeout (float|None): Timeout for receiving MISSION_ACK. 0 means no wait (returns None). None means no timeout.
+            mission_type (int|None): ``MAV_MISSION_TYPE`` filter. ``None`` matches any mission type.
+            source_system (int|None): MAVLink source system ID of the ``MISSION_ACK``. Defaults to ``master.target_system``.
+            timeout (float|None): Timeout in seconds while waiting for ``MISSION_ACK``. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: True if MISSION_ACK accepted, False if refused, None if mission ended or timeout.
+            bool|None: ``True`` if ``MISSION_ACK`` was accepted, ``False`` if refused, or ``None`` if ``mission_ended`` or timed out.
 
         Note:
-            Returns None if mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no matching ``MISSION_ACK`` is received before ``timeout``.
         """
         if timeout == 0:
             self.logger.debug("Zero timeout: not waiting for MISSION_ACK")

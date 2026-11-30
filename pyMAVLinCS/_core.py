@@ -69,35 +69,35 @@ class _Core:
             relative_path_to_cwd: bool = True,
             **kwargs
         ):
-        """Initializes the connection.
+        """Initializes the MAVLink connection.
 
         Args:
-            address (str): Connection address.
-            baud (int): Connection baudrate.
-            source_system (int): Ground station MAVLink system ID.
-            source_component (int): Ground station MAV_COMPONENT.
-            target_system (int|None): MAVLink system ID of the target flight controller.
-            dialect (str): MAVLink dialect, essential if timeout_heartbeat == 0. 'ardupilotmega' for ArduPilot, 'common' for PX4.
-            mcc_class (type[MCC]): MCC base class used in your code (gives access to your custom MCCs).
-            logger (logging.Logger): Logger to use.
-            mavlogfile (str|None): Filename for MAVLink message logging.
-            relative_path_to_cwd (bool): Whether the tlog path is relative to the current working directory.
-            **timeout_heartbeat (float): Timeout (in seconds) while waiting for a HEARTBEAT before considering the connection impossible (raises an Exception). Default: None.
-            **pos_rate (float): Rate at which the flight controller sends position updates to the ground station. Default: 4.
-            **send_automatic_timesync (bool): Whether to send TIMESYNC messages at regular intervals. Default: False.
-            **timesync_delay (int): Delay (in seconds) between two automatic TIMESYNC messages. Default: 3.
-            **send_automatic_home_request (bool): Whether to request the HOME position at regular intervals. Default: False.
-            **home_request_delay (int): Delay (in seconds) between two automatic HOME position requests. Default: 3.
-            **sysid_to_request_home (None|int|set|list[int]|tuple[int]): List of system IDs to which HOME position requests should be sent regularly. Default: None.
-            **command_ack_to_hide (None|int|set|list[int]|tuple[int]): List of COMMAND_ACK (MAV_CMD) to show only in debug mode. Default: None.
+            address (str): Connection address (e.g., serial port or UDP/TCP endpoint such as ``"udpin:127.0.0.1:14550"``).
+            baud (int): Connection baudrate for serial links. Default: ``57600``.
+            source_system (int): Ground station MAVLink system ID. Default: ``255``.
+            source_component (int): Ground station ``MAV_COMPONENT``. Default: ``MAV_COMP_ID_MISSIONPLANNER``.
+            target_system (int|None): MAVLink system ID of the target flight controller. Default: ``None``.
+            dialect (str): MAVLink dialect, required when ``timeout_heartbeat == 0`` (``ardupilotmega`` for ArduPilot, ``common`` for PX4). Default: ``ardupilotmega``.
+            mcc_class (type[MCC]): ``MCC`` base class used in your code (gives access to your custom MCCs). Default: ``MCC``.
+            logger (logging.Logger): Logger instance to use. Default: ``default_logger``.
+            mavlogfile (str|None): Filename for binary MAVLink ``.tlog`` recording. Default: ``"mav.tlog"``.
+            relative_path_to_cwd (bool): Whether the ``.tlog`` path is relative to the current working directory. Default: ``True``.
+            **timeout_heartbeat (float|None): Timeout in seconds while waiting for a ``HEARTBEAT`` before raising an exception. Default: ``None``.
+            **pos_rate (float): Rate (Hz) at which the flight controller streams position updates. Default: ``4``.
+            **send_automatic_timesync (bool): Whether to send ``TIMESYNC`` messages at regular intervals. Default: ``False``.
+            **timesync_delay (int): Delay (in seconds) between automatic ``TIMESYNC`` messages. Default: ``3``.
+            **send_automatic_home_request (bool): Whether to request the ``HOME_POSITION`` at regular intervals. Default: ``False``.
+            **home_request_delay (int): Delay (in seconds) between automatic ``HOME_POSITION`` requests. Default: ``3``.
+            **sysid_to_request_home (None|int|set|list[int]|tuple[int]): System ID(s) to which ``HOME_POSITION`` requests are sent regularly. Default: ``None``.
+            **command_ack_to_hide (None|int|set|list[int]|tuple[int]): ``MAV_CMD`` ID(s) whose ``COMMAND_ACK`` logs are downgraded to debug level. Default: ``None``.
 
         Note:
-            - If ``target_system`` is None, the MAVLink ID of the first detected vehicle is used as target.
-            - If ``mavlogfile`` is None, no ``.tlog`` file will be generated.
-            - If ``timeout_heartbeat`` is None, blocking wait until a valid HEARTBEAT is received (does not raise an Exception).
-            - If ``timeout_heartbeat`` is 0, no HEARTBEAT wait is performed. Requires the correct MAVLink dialect and assumes MAVLink 2.
-            - If ``sysid_to_request_home`` is None, HOME position requests are sent only to the target flight controller.
-            - If ``pos_rate <= 0``, doesn't request position.
+            - If ``target_system`` is ``None``, the MAVLink ID of the first detected vehicle is used as target.
+            - If ``mavlogfile`` is ``None``, no ``.tlog`` file will be generated.
+            - If ``timeout_heartbeat`` is ``None``, waits indefinitely until a valid ``HEARTBEAT`` is received (does not raise an exception).
+            - If ``timeout_heartbeat`` is ``0``, no ``HEARTBEAT`` wait is performed; requires the correct MAVLink dialect.
+            - If ``sysid_to_request_home`` is ``None``, ``HOME_POSITION`` requests are sent only to the target flight controller.
+            - If ``pos_rate <= 0``, position streaming is not requested.
         """
         logger.debug("Initializing MAVLinCS..")
 
@@ -211,13 +211,13 @@ class _Core:
 
     @property
     def dialect(self) -> str|None:
-        """Returns the MAVLink dialect in use.
+        """Returns the MAVLink dialect currently in use.
 
         Returns:
-            str|None: MAVLink dialect (e.g., 'ardupilotmega').
+            str|None: MAVLink dialect name (e.g., ``ardupilotmega``, ``common``).
 
         Note:
-            The case dialect = None is not supposed to occur.
+            The case ``dialect is None`` is not expected to occur on an active connection.
         """
         return getattr(mavutil, 'current_dialect', None)
 
@@ -226,18 +226,18 @@ class _Core:
             source_system: int|None = None,
             max_age: float|None = None
         ) -> any:
-        """Return the last received message of a certain type from a given source_system.
+        """Returns the last received MAVLink message of a given type from ``source_system``.
 
         Args:
-            msg_type (str): MAVLink message type.
-            source_system (int|None): MAVLink source ID of the message. Defaults to master's target_system.
-            max_age (float|None): Maximum age (in s) of the last message to be considered valid.
+            msg_type (str): MAVLink message type name (e.g., ``GLOBAL_POSITION_INT``, ``HEARTBEAT``).
+            source_system (int|None): MAVLink source system ID of the message. Defaults to the master's ID.
+            max_age (float|None): Maximum age in seconds for the cached message to be considered valid. Default: ``None``.
 
         Returns:
-            MAVLink_message|None: The MAVLink message if received, else None.
+            MAVLink_message|None: The cached MAVLink message if available and fresh, else ``None``.
 
         Note:
-            Returns None if the message hasn't been received yet.
+            Returns ``None`` if the message has not been received yet or exceeds ``max_age``.
         """
         if self.master is None:
             return None
@@ -264,16 +264,16 @@ class _Core:
         return None
 
     def mode_mapping(self, source_system: int|None = None) -> dict|None:
-        """Returns a dictionary mapping flight mode names to their IDs, or None if unknown.
+        """Returns a dictionary mapping flight mode names to their IDs, or ``None`` if unknown.
 
         Args:
-            source_system (int|None): MAVLink ID of the vehicle. Defaults to master's target_system.
+            source_system (int|None): MAVLink system ID of the vehicle. Defaults to the master's ID.
 
         Returns:
-            dict|None: Dictionary mapping mode names (str) to IDs (int for ArduPilot, tuple[int,int,int] for PX4), or None if no valid data.
+            dict|None: Dictionary mapping mode names (``str``) to mode IDs (``int`` on ArduPilot, ``tuple[int, int, int]`` on PX4), or ``None`` if unavailable.
 
         Note:
-            Returns None if no valid HEARTBEAT message is received.
+            Returns ``None`` if no valid ``HEARTBEAT`` message has been received.
         """
         hb = self.get_msg(msg_type="HEARTBEAT", source_system=source_system)
         if hb is None:
@@ -298,23 +298,23 @@ class _Core:
             dialect: str = "ardupilotmega",
             **kwargs
         ):
-        """Opens a MAVLink connection. Ensure any previous connection is closed.
+        """Opens a MAVLink connection after closing any previously active connection.
 
         Args:
-            address (str): Connection address (e.g., serial port or UDP endpoint).
-            baud (int): Baud rate for serial connection.
-            source_system (int): MAVLink system ID for the ground station.
-            source_component (int): MAVLink component ID for the ground station.
-            target_system (int|None): MAVLink system ID of the flight controller. If None, first detected vehicle is used.
-            dialect (str): MAVLink 2 dialect. Example: "ardupilotmega" for ArduPilot, "common" for PX4.
-            **timeout_heartbeat (float|None): Time to wait for a HEARTBEAT before considering connection impossible. None = wait indefinitely, 0 = skip waiting. Default: None.
-            **pos_rate (float): Frequency (Hz) at which the flight controller sends position messages to the ground station. Default: 4.
+            address (str): Connection address (e.g., serial port or UDP/TCP endpoint).
+            baud (int): Baud rate for serial connections. Default: ``57600``.
+            source_system (int): MAVLink system ID for the ground station. Default: ``255``.
+            source_component (int): MAVLink component ID (``MAV_COMPONENT``) for the ground station. Default: ``MAV_COMP_ID_MISSIONPLANNER``.
+            target_system (int|None): MAVLink system ID of the flight controller. If ``None``, the first detected vehicle is used.
+            dialect (str): MAVLink 2 dialect (e.g., ``ardupilotmega`` for ArduPilot, ``common`` for PX4). Default: ``ardupilotmega``.
+            **timeout_heartbeat (float|None): Time in seconds to wait for a ``HEARTBEAT`` before raising an exception (``None`` = wait indefinitely, ``0`` = skip waiting). Default: ``None``.
+            **pos_rate (float): Frequency (Hz) at which the flight controller streams position messages. Default: ``4``.
 
         Note:
-            - Initializes MAVLink version and dialect.
+            - Initializes the MAVLink protocol version and dialect.
             - Sets up callbacks for sending and receiving MAVLink messages.
-            - Starts background MAV thread for message handling.
-            - If ``pos_rate <= 0``, doesn't request position.
+            - Starts the background ``MavThread`` for message handling.
+            - If ``pos_rate <= 0``, position streaming is not requested.
         """
         timeout_heartbeat = kwargs.get('timeout_heartbeat', None)
         pos_rate = kwargs.get('pos_rate', 4)
@@ -447,12 +447,12 @@ class _Core:
         """Exits the runtime context and ensures the connection and threads are properly closed.
 
         Args:
-            exc_type: Exception type if an exception was raised in the with block, else None.
-            exc_val: Exception instance if an exception was raised, else None.
-            exc_tb: Traceback if an exception was raised, else None.
+            exc_type (type[BaseException]|None): Exception type if an exception was raised in the ``with`` block, else ``None``.
+            exc_val (BaseException|None): Exception instance if an exception was raised, else ``None``.
+            exc_tb (TracebackType|None): Traceback if an exception was raised, else ``None``.
 
         Returns:
-            bool: False so that any exception raised inside the with block is propagated.
+            bool: ``False`` so that any exception raised inside the ``with`` block is propagated.
         """
         self.close()
         return False
@@ -461,15 +461,15 @@ class _Core:
         """Receives the next MAVLink message matching the given filters (similar to pymavlink's ``recv_match``).
 
         Args:
-            condition (str|None): Optional pymavlink condition expression evaluated against received messages. Default: None.
-            type (str|list[str]|set[str]|None): Message type name or collection of type names to match. Default: None.
-            blocking (bool): If True, waits until a matching message arrives or ``timeout`` expires. Default: False.
-            timeout (float|None): Maximum wait time in seconds when ``blocking=True`` (None waits indefinitely). Default: None.
-            source_system (int|list[int]|set[int]|None): Filter by source MAVLink system ID(s). Default: None.
-            source_component (int|list[int]|set[int]|None): Filter by source MAVLink component ID(s). Default: None.
+            condition (str|None): Optional pymavlink condition expression evaluated against received messages. Default: ``None``.
+            type (str|list[str]|set[str]|None): Message type name or collection of type names to match. Default: ``None``.
+            blocking (bool): If ``True``, waits until a matching message arrives or ``timeout`` expires. Default: ``False``.
+            timeout (float|None): Maximum wait time in seconds when ``blocking=True`` (``None`` waits indefinitely). Default: ``None``.
+            source_system (int|list[int]|set[int]|None): Filter by source MAVLink system ID(s). Default: ``None``.
+            source_component (int|list[int]|set[int]|None): Filter by source MAVLink component ID(s). Default: ``None``.
 
         Returns:
-            MAVLink_message|None: The matching MAVLink message, or None if none was received before timeout or mission end.
+            MAVLink_message|None: The matching MAVLink message, or ``None`` if none was received before timeout or mission end.
         """
         if type is not None and not isinstance(type, list) and not isinstance(type, set):
             type = [type]
@@ -518,16 +518,16 @@ class _Core:
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Changes the sending frequency of a specific flight controller message.
+        """Changes the streaming frequency of a specific MAVLink message using ``MAV_CMD_SET_MESSAGE_INTERVAL``.
 
         Args:
-            msg_type (str|int): Message type (name or ID).
-            rate (float): Transmission frequency in Hz.
+            msg_type (str|int): MAVLink message type name (e.g., ``"GLOBAL_POSITION_INT"``) or numeric message ID.
+            rate (float): Desired transmission frequency in Hz.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK wait timeout. 0 if no wait (returns False). None if no timeout. Default: 2.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the request was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the request was accepted by the flight controller, ``False`` otherwise.
         """
         self.logger.debug("Setting Msg Rate..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -583,18 +583,18 @@ class _Core:
             source_system: int|None = None,
             timeout: float|None = 2
         ) -> bool|None:
-        """Wait to receive a specific COMMAND_ACK and check if it was accepted.
+        """Waits to receive a specific ``COMMAND_ACK`` and checks whether the command was accepted.
 
         Args:
-            command (int): MAV_CMD | Command to wait for.
-            source_system (int|None): MAVLink source ID of the COMMAND_ACK. Defaults to master's target_system.
-            timeout (float|None): Timeout for receiving COMMAND_ACK. 0 means no wait (returns None). None means no timeout.
+            command (int): ``MAV_CMD`` identifier to wait for.
+            source_system (int|None): MAVLink source system ID of the ``COMMAND_ACK``. Defaults to the master's ID.
+            timeout (float|None): Timeout in seconds while waiting for ``COMMAND_ACK``. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
 
         Returns:
-            bool|None: True if COMMAND_ACK accepted, False if refused, None if mission ended or timeout.
+            bool|None: ``True`` if accepted, ``False`` if refused, or ``None`` if the mission ended or timed out.
 
         Note:
-            Returns None if mission ended or no data received (after timeout).
+            Returns ``None`` if ``mission_ended`` is ``True`` or no matching ``COMMAND_ACK`` is received before ``timeout``.
         """
         if timeout == 0: # No result desired
             self.logger.debug("Zero timeout: not waiting for COMMAND_ACK")
@@ -692,35 +692,35 @@ class _Core:
             self.logger.exception('Error in recv_msg_callback')
 
     def set_additional_recv_msg_callback(self, callback: Callable|None):
-        """Defines an additional callback to execute.
+        """Registers an additional callback executed on every received MAVLink message.
 
         Args:
-            callback (Callable|None): Callback with 1 function argument: the MAVLink message.
+            callback (Callable|None): Callable accepting 1 argument (the received ``MAVLink_message``), or ``None`` to clear it.
 
         Note:
-            Blocks actual message reception during this time (do not use a highly blocking function).
+            Executes synchronously inside the receive callback - avoid slow or blocking operations.
         """
         self._additional_recv_msg_callback = callback
 
     def set_mcc_callback(self, callback: Callable|None):
-        """Defines a callback to execute when an MCC is received.
+        """Registers a callback executed whenever an ``MCC`` is received.
 
         Args:
-            callback (Callable|None): Callback with 1 function argument: the received MCC (MCC class).
+            callback (Callable|None): Callable accepting 1 argument (the received ``MCC`` instance), or ``None`` to clear it.
 
         Note:
-            Blocks actual message reception during this time (do not use a highly blocking function).
+            Executes synchronously inside the receive callback — avoid slow or blocking operations.
         """
         self._mcc_callback = callback
 
     def set_statustext_callback(self, callback: Callable|None):
-        """Defines a callback to execute when a complete STATUSTEXT is received.
+        """Registers a callback executed whenever a complete ``STATUSTEXT`` message is received.
 
         Args:
-            callback (Callable|None): Callback with 1 function argument: the complete received STATUSTEXT message.
+            callback (Callable|None): Callable accepting 1 argument (the reassembled ``STATUSTEXT`` ``MAVLink_message``), or ``None`` to clear it.
 
         Note:
-            Blocks actual message reception during this time (do not use a highly blocking function).
+            Executes synchronously inside the receive callback — avoid slow or blocking operations.
         """
         self._statustext_callback = callback
 
@@ -741,28 +741,28 @@ class _Core:
             self.logger.exception('Error in send_callback')
 
     def set_additional_send_callback(self, callback: Callable|None):
-        """Defines an additional callback to execute.
+        """Registers an additional callback executed on every outgoing MAVLink message.
 
         Args:
-            callback (Callable|None): Callback with 1 function argument: the MAVLink message.
+            callback (Callable|None): Callable accepting 1 argument (the sent ``MAVLink_message``), or ``None`` to clear it.
         """
         self._additional_send_callback = callback
 
     def position_gps(self, source_system: int|None = None) -> mavtypes.GPSPosition:
-        """GPS position.
+        """Returns the current GPS position from ``GLOBAL_POSITION_INT``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
             mavtypes.GPSPosition:
-                - lat (float): latitude in degrees.
-                - lon (float): longitude in degrees.
-                - relative_alt (float): relative altitude in meters.
-                - alt (float): absolute altitude (MSL) in meters.
+                - lat (float): Latitude in degrees.
+                - lon (float): Longitude in degrees.
+                - relative_alt (float): Relative altitude in meters.
+                - alt (float): Absolute altitude (MSL) in meters.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``GLOBAL_POSITION_INT`` message has been received.
         """
         m = self.get_msg(
             msg_type="GLOBAL_POSITION_INT",
@@ -775,7 +775,7 @@ class _Core:
         return mavtypes.GPSPosition(lat=lat, lon=lon, relative_alt=relative_alt, alt=alt)
 
     def position_local(self, source_system: int|None = None) -> mavtypes.LocalPosition:
-        """Local position.
+        """Returns the current local NED position from ``LOCAL_POSITION_NED``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -787,7 +787,7 @@ class _Core:
                 - z (float): Down (m).
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``LOCAL_POSITION_NED`` message has been received.
         """
         m = self.get_msg(
             msg_type="LOCAL_POSITION_NED",
@@ -800,19 +800,19 @@ class _Core:
         return mavtypes.LocalPosition(x=x, y=y, z=z)
 
     def angles(self, source_system: int|None = None) -> mavtypes.Angles:
-        """Attitude angles.
+        """Returns the current attitude Euler angles from ``ATTITUDE``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
             mavtypes.Angles:
-                - roll (float): Rotation around the longitudinal axis (front-back) ([-pi ; +pi] rad).
-                - pitch (float): Rotation around the lateral axis (left-right) ([-pi ; +pi] rad).
-                - yaw (float): Rotation around the vertical axis (up-down) ([-pi ; +pi] rad).
+                - roll (float): Rotation around the longitudinal axis (front-back), in ``[-pi, +pi]`` rad.
+                - pitch (float): Rotation around the lateral axis (left-right), in ``[-pi, +pi]`` rad.
+                - yaw (float): Rotation around the vertical axis (up-down), in ``[-pi, +pi]`` rad.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``ATTITUDE`` message has been received.
         """
         m = self.get_msg(
             msg_type="ATTITUDE",
@@ -825,19 +825,19 @@ class _Core:
         return mavtypes.Angles(roll=roll, pitch=pitch, yaw=yaw)
 
     def angular_rates(self, source_system: int|None = None) -> mavtypes.AnglesRates:
-        """Angular velocities.
+        """Returns the current angular velocities from ``ATTITUDE``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
             mavtypes.AnglesRates:
-                - rollspeed (float): Rotation speed around the longitudinal axis (front-back) (rad/s).
-                - pitchspeed (float): Rotation speed around the lateral axis (left-right) (rad/s).
-                - yawspeed (float): Rotation speed around the vertical axis (up-down) (rad/s).
+                - rollspeed (float): Rotation speed around the longitudinal axis (front-back) in rad/s.
+                - pitchspeed (float): Rotation speed around the lateral axis (left-right) in rad/s.
+                - yawspeed (float): Rotation speed around the vertical axis (up-down) in rad/s.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``ATTITUDE`` message has been received.
         """
         m = self.get_msg(
             msg_type="ATTITUDE",
@@ -850,7 +850,7 @@ class _Core:
         return mavtypes.AnglesRates(rollspeed=rollspeed, pitchspeed=pitchspeed, yawspeed=yawspeed)
 
     def speed(self, source_system: int|None = None) -> mavtypes.Speed:
-        """Velocities.
+        """Returns the current NED velocity components from ``GLOBAL_POSITION_INT``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -862,7 +862,7 @@ class _Core:
                 - vz (float): Velocity in m/s downwards.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``GLOBAL_POSITION_INT`` message has been received.
         """
         m = self.get_msg(
             msg_type="GLOBAL_POSITION_INT",
@@ -875,16 +875,16 @@ class _Core:
         return mavtypes.Speed(vx=vx, vy=vy, vz=vz)
 
     def speed_module(self, source_system: int|None = None) -> float:
-        """Absolute speed.
+        """Returns the 3D velocity magnitude computed from ``speed()``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            float: Speed in m/s.
+            float: 3D speed magnitude in m/s.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no velocity data has been received.
         """
         vx, vy, vz = self.speed(source_system=source_system)
         if math.isnan(vx) or math.isnan(vy) or math.isnan(vz):
@@ -892,7 +892,7 @@ class _Core:
         return math.sqrt(vx**2+vy**2+vz**2)
 
     def vfr_hud(self, source_system: int|None = None) -> mavtypes.VfrHud:
-        """Aeronautical HUD metrics (VFR_HUD).
+        """Returns aeronautical HUD metrics from ``VFR_HUD``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -901,13 +901,13 @@ class _Core:
             mavtypes.VfrHud:
                 - airspeed (float): Current airspeed in m/s.
                 - groundspeed (float): Current horizontal ground speed in m/s.
-                - heading (int|float): Current compass heading in degrees (0-360, 0=North).
-                - throttle (int|float): Current throttle setting in percent (0-100).
+                - heading (int|float): Current compass heading in degrees (``0``-``360``, ``0`` = North).
+                - throttle (int|float): Current throttle setting in percent (``0``-``100``).
                 - alt (float): Current altitude (MSL) in meters.
                 - climb (float): Current climb rate in m/s.
 
         Note:
-            All returned values are NaN if no VFR_HUD message has been received.
+            All returned values are ``NaN`` if no ``VFR_HUD`` message has been received.
         """
         m = self.get_msg(
             msg_type="VFR_HUD",
@@ -932,7 +932,7 @@ class _Core:
         )
 
     def airspeed(self, source_system: int|None = None) -> float:
-        """Current airspeed (calibrated/indicated airspeed on fixed-wing aircraft).
+        """Returns the current airspeed (calibrated/indicated on fixed-wing aircraft) from ``VFR_HUD``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -941,7 +941,7 @@ class _Core:
             float: Airspeed in m/s.
 
         Note:
-            Returns NaN if no VFR_HUD data has been received.
+            Returns ``NaN`` if no ``VFR_HUD`` message has been received.
         """
         m = self.get_msg(
             msg_type="VFR_HUD",
@@ -952,7 +952,7 @@ class _Core:
         return math.nan
 
     def groundspeed(self, source_system: int|None = None) -> float:
-        """Current horizontal ground speed from VFR_HUD.
+        """Returns the current horizontal ground speed from ``VFR_HUD``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -961,7 +961,7 @@ class _Core:
             float: Ground speed in m/s.
 
         Note:
-            Returns NaN if no VFR_HUD data has been received.
+            Returns ``NaN`` if no ``VFR_HUD`` message has been received.
         """
         m = self.get_msg(
             msg_type="VFR_HUD",
@@ -972,16 +972,16 @@ class _Core:
         return math.nan
 
     def heading(self, source_system: int|None = None) -> int|float:
-        """Current compass heading from VFR_HUD.
+        """Returns the current compass heading from ``VFR_HUD``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: Heading in degrees (0-360, 0=North).
+            int|float: Heading in degrees (``0``-``360``, ``0`` = North).
 
         Note:
-            Returns NaN if no VFR_HUD data has been received.
+            Returns ``NaN`` if no ``VFR_HUD`` message has been received.
         """
         m = self.get_msg(
             msg_type="VFR_HUD",
@@ -992,16 +992,16 @@ class _Core:
         return math.nan
 
     def throttle(self, source_system: int|None = None) -> int|float:
-        """Current throttle percentage from VFR_HUD.
+        """Returns the current throttle percentage from ``VFR_HUD``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: Throttle in percent (0-100).
+            int|float: Throttle in percent (``0``-``100``).
 
         Note:
-            Returns NaN if no VFR_HUD data has been received.
+            Returns ``NaN`` if no ``VFR_HUD`` message has been received.
         """
         m = self.get_msg(
             msg_type="VFR_HUD",
@@ -1012,7 +1012,7 @@ class _Core:
         return math.nan
 
     def climb_rate(self, source_system: int|None = None) -> float:
-        """Current vertical climb rate (variometer) from VFR_HUD.
+        """Returns the current vertical climb rate (variometer) from ``VFR_HUD``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -1021,7 +1021,7 @@ class _Core:
             float: Climb rate in m/s.
 
         Note:
-            Returns NaN if no VFR_HUD data has been received.
+            Returns ``NaN`` if no ``VFR_HUD`` message has been received.
         """
         m = self.get_msg(
             msg_type="VFR_HUD",
@@ -1032,7 +1032,7 @@ class _Core:
         return math.nan
 
     def wind(self, source_system: int|None = None) -> mavtypes.Wind:
-        """Wind estimation (ArduPilot WIND message).
+        """Returns the wind estimate from the ArduPilot ``WIND`` message.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -1044,7 +1044,7 @@ class _Core:
                 - speed_z (float): Vertical wind speed in m/s.
 
         Note:
-            All returned values are NaN if no WIND message has been received.
+            All returned values are ``NaN`` if no ``WIND`` message has been received.
         """
         m = self.get_msg(
             msg_type="WIND",
@@ -1080,7 +1080,7 @@ class _Core:
                 - xtrack_error (float): Current crosstrack error on x-y plane in meters.
 
         Note:
-            All returned values are NaN if no ``NAV_CONTROLLER_OUTPUT`` message has been received.
+            All returned values are ``NaN`` if no ``NAV_CONTROLLER_OUTPUT`` message has been received.
             Use ``set_msg_rate("NAV_CONTROLLER_OUTPUT", rate)`` if your flight controller does not stream it by default.
         """
         m = self.get_msg(
@@ -1110,16 +1110,16 @@ class _Core:
         )
 
     def motors_armed(self, source_system: int|None = None) -> bool|None:
-        """Arming status.
+        """Returns the motor arming status from ``HEARTBEAT``.
 
         Args:
             source_system (int|None): MAVLink system ID to check. Defaults to the master's ID.
 
         Returns:
-            bool|None: True if the drone is armed, False otherwise.
+            bool|None: ``True`` if the vehicle is armed, ``False`` otherwise, or ``None`` if unavailable.
 
         Note:
-            Returns None if no data has been received.
+            Returns ``None`` if no ``HEARTBEAT`` message has been received.
         """
         hb = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1130,16 +1130,16 @@ class _Core:
         return bool(hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
 
     def motors_disarmed(self, source_system: int|None = None) -> bool|None:
-        """Disarming status.
+        """Returns the motor disarming status from ``HEARTBEAT``.
 
         Args:
             source_system (int|None): MAVLink system ID to check. Defaults to the master's ID.
 
         Returns:
-            bool|None: True if the drone is disarmed, False otherwise.
+            bool|None: ``True`` if the vehicle is disarmed, ``False`` otherwise, or ``None`` if unavailable.
 
         Note:
-            Returns None if no data has been received.
+            Returns ``None`` if no ``HEARTBEAT`` message has been received.
         """
         hb = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1150,16 +1150,16 @@ class _Core:
         return not bool(hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
 
     def mode(self, source_system: int|None = None) -> str:
-        """Flight mode.
+        """Returns the current flight mode name (e.g., ``GUIDED``, ``AUTO``, ``RTL``).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            str: Flight controller mode.
+            str: Flight controller mode name.
 
         Note:
-            Returns 'UNKNOWN' if no valid data has been received.
+            Returns ``UNKNOWN`` if no valid ``HEARTBEAT`` has been received.
         """
         if float(mavutil.mavlink.WIRE_PROTOCOL_VERSION) >= 1:
             # MAVLink 1 or MAVLink 2
@@ -1200,16 +1200,16 @@ class _Core:
         return "UNKNOWN"
 
     def custom_mode(self, source_system: int|None = None) -> int|float:
-        """Flight mode as an integer (ArduPilot). On PX4, allows retrieving the Custom Main Mode and Custom Sub Mode.
+        """Returns ``HEARTBEAT.custom_mode`` (integer flight mode on ArduPilot; encodes Custom Main/Sub Mode on PX4).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: Flight controller mode.
+            int|float: Raw ``custom_mode`` value.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
         """
         hb = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1227,16 +1227,16 @@ class _Core:
         return math.nan
 
     def base_mode(self, source_system: int|None = None) -> int|float:
-        """Base Mode. Partially characterizes the mode on PX4.
+        """Returns ``HEARTBEAT.base_mode`` (``MAV_MODE_FLAG`` bitmask; partially characterizes the mode on PX4).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: Base Mode.
+            int|float: Raw ``base_mode`` bitmask.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
         """
         hb = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1247,7 +1247,7 @@ class _Core:
         return math.nan
 
     def custom_main_mode(self, source_system: int|None = None) -> int|float:
-        """Custom Main Mode (PX4). Partially characterizes the mode on PX4.
+        """Returns the PX4 Custom Main Mode extracted from ``HEARTBEAT.custom_mode``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -1256,7 +1256,7 @@ class _Core:
             int|float: Flight controller Custom Main Mode.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
         """
         custom_mode = self.custom_mode(source_system=source_system)
         if math.isnan(custom_mode):
@@ -1264,7 +1264,7 @@ class _Core:
         return (custom_mode & 0xFF0000) >> 16
 
     def custom_sub_mode(self, source_system: int|None = None) -> int|float:
-        """Custom Sub Mode (PX4). Partially characterizes the mode on PX4.
+        """Returns the PX4 Custom Sub Mode extracted from ``HEARTBEAT.custom_mode``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -1273,7 +1273,7 @@ class _Core:
             int|float: Flight controller Custom Sub Mode.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
         """
         custom_mode = self.custom_mode(source_system=source_system)
         if math.isnan(custom_mode):
@@ -1281,16 +1281,16 @@ class _Core:
         return (custom_mode & 0xFF000000) >> 24
 
     def autopilot_int(self, source_system: int|None = None) -> int|float:
-        """Autopilot.
+        """Returns the autopilot firmware identifier (``MAV_AUTOPILOT``).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: MAV_AUTOPILOT | Autopilot.
+            int|float: ``MAV_AUTOPILOT`` numeric identifier.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
         """
         m = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1301,16 +1301,16 @@ class _Core:
         return math.nan
 
     def autopilot_str(self, source_system: int|None = None) -> str:
-        """Autopilot.
+        """Returns the autopilot firmware name.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            str: Autopilot (e.g.: 'MAV_AUTOPILOT_PX4', 'MAV_AUTOPILOT_ARDUPILOTMEGA').
+            str: ``MAV_AUTOPILOT`` enum name (e.g., ``MAV_AUTOPILOT_PX4``, ``MAV_AUTOPILOT_ARDUPILOTMEGA``).
 
         Note:
-            Returns 'UNKNOWN' if no valid data has been received.
+            Returns ``UNKNOWN`` if no valid ``HEARTBEAT`` has been received.
         """
         m = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1323,16 +1323,16 @@ class _Core:
         return "UNKNOWN"
 
     def vehicle_type_int(self, source_system: int|None = None) -> int|float:
-        """Vehicle type.
+        """Returns the vehicle type identifier (``MAV_TYPE``).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: MAV_TYPE | Vehicle type.
+            int|float: ``MAV_TYPE`` numeric identifier.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
         """
         m = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1343,16 +1343,16 @@ class _Core:
         return math.nan
 
     def vehicle_type_str(self, source_system: int|None = None) -> str:
-        """Vehicle type.
+        """Returns the vehicle type name.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            str: Vehicle type (e.g.: 'MAV_TYPE_FIXED_WING', 'MAV_TYPE_QUADROTOR').
+            str: ``MAV_TYPE`` enum name (e.g., ``MAV_TYPE_FIXED_WING``, ``MAV_TYPE_QUADROTOR``).
 
         Note:
-            Returns 'UNKNOWN' if no valid data has been received.
+            Returns ``UNKNOWN`` if no valid ``HEARTBEAT`` has been received.
         """
         m = self.get_msg(
             msg_type="HEARTBEAT",
@@ -1371,7 +1371,7 @@ class _Core:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: ``MAV_VTOL_STATE``. NaN if no data has been received.
+            int|float: ``MAV_VTOL_STATE`` numeric value, or ``NaN`` if no ``EXTENDED_SYS_STATE`` message has been received.
 
         Note:
             - Returns ``MAV_VTOL_STATE_UNDEFINED`` on non-VTOL Fixed-Wing ArduPlane aircraft.
@@ -1392,7 +1392,7 @@ class _Core:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            str: ``MAV_VTOL_STATE``. ``UNKNOWN`` if no valid data has been received.
+            str: ``MAV_VTOL_STATE`` enum name, or ``UNKNOWN`` if no valid data has been received.
         """
         m = self.get_msg(
             msg_type="EXTENDED_SYS_STATE",
@@ -1411,7 +1411,7 @@ class _Core:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: ``MAV_LANDED_STATE``. NaN if no data has been received.
+            int|float: ``MAV_LANDED_STATE`` numeric value, or ``NaN`` if no ``EXTENDED_SYS_STATE`` message has been received.
         """
         m = self.get_msg(
             msg_type="EXTENDED_SYS_STATE",
@@ -1428,7 +1428,7 @@ class _Core:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            str: ``MAV_LANDED_STATE``. ``UNKNOWN`` if no valid data has been received.
+            str: ``MAV_LANDED_STATE`` enum name, or ``UNKNOWN`` if no valid data has been received.
         """
         m = self.get_msg(
             msg_type="EXTENDED_SYS_STATE",
@@ -1441,16 +1441,16 @@ class _Core:
         return "UNKNOWN"
 
     def battery_percentage(self, source_system: int|None = None) -> int|float:
-        """Remaining battery (requires proper configuration of the flight controller).
+        """Returns the remaining battery percentage from ``SYS_STATUS`` (requires battery monitor configuration).
 
         Args:
             source_system (int|None): MAVLink source system ID. Defaults to the master's ID.
 
         Returns:
-            int|float: Remaining battery percentage.
+            int|float: Remaining battery percentage (``0``-``100``).
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``SYS_STATUS`` message has been received.
         """
         m = self.get_msg(
             msg_type="SYS_STATUS",
@@ -1461,16 +1461,16 @@ class _Core:
         return math.nan
 
     def battery_voltage(self, source_system: int|None = None) -> float:
-        """Battery voltage.
+        """Returns the current battery voltage from ``SYS_STATUS``.
 
         Args:
             source_system (int|None): MAVLink source system ID. Defaults to the master's ID.
 
         Returns:
-            float: Battery voltage in V.
+            float: Battery voltage in volts (V).
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``SYS_STATUS`` message has been received.
         """
         m = self.get_msg(
             msg_type="SYS_STATUS",
@@ -1481,16 +1481,16 @@ class _Core:
         return math.nan
 
     def gps_3d_fix(self, source_system: int|None = None) -> bool|None:
-        """3D GPS fix status.
+        """Returns whether the vehicle has a 3D GPS fix from ``GPS_RAW_INT``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            bool|None: Whether there is a 3D GPS fix.
+            bool|None: ``True`` if a 3D GPS fix is active, ``False`` otherwise, or ``None`` if unavailable.
 
         Note:
-            Returns None if no data has been received.
+            Returns ``None`` if no ``GPS_RAW_INT`` message has been received.
         """
         m = self.get_msg(
             msg_type="GPS_RAW_INT",
@@ -1508,9 +1508,9 @@ class _Core:
 
         Returns:
             bool|None:
-                - True if an airspeed sensor is present and healthy.
-                - False if an airspeed sensor is present but unhealthy / failed.
-                - None if no ``SYS_STATUS`` message has been received or no airspeed sensor is present on the vehicle.
+                - ``True`` if an airspeed sensor is present and healthy.
+                - ``False`` if an airspeed sensor is present but unhealthy / failed.
+                - ``None`` if no ``SYS_STATUS`` message has been received or no airspeed sensor is present on the vehicle.
         """
         m = self.get_msg(
             msg_type="SYS_STATUS",
@@ -1539,7 +1539,7 @@ class _Core:
                 - terrain_alt_variance (float): Terrain altitude variance ratio.
 
         Note:
-            All returned values are NaN if no ``EKF_STATUS_REPORT`` message has been received.
+            All returned values are ``NaN`` if no ``EKF_STATUS_REPORT`` message has been received.
             Use ``set_msg_rate("EKF_STATUS_REPORT", rate)`` if your flight controller does not stream it by default.
         """
         m = self.get_msg(
@@ -1565,17 +1565,17 @@ class _Core:
         )
 
     def servo_pwm(self, servo_channel: int, source_system: int|None = None) -> float:
-        """Servo PWM.
+        """Returns the current PWM output of a servo channel from ``SERVO_OUTPUT_RAW``.
 
         Args:
-            servo_channel (int): Servo channel (1-16 or 1-8 for MAVLink < 2).
+            servo_channel (int): Servo channel (``1``-``16``, or ``1``-``8`` for MAVLink < 2).
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            float: PWM value (between 1000 and 2000).
+            float: PWM value in microseconds (typically ``1000``-``2000``).
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``SERVO_OUTPUT_RAW`` message has been received.
         """
         m = self.get_msg(
            msg_type="SERVO_OUTPUT_RAW",
@@ -1586,7 +1586,7 @@ class _Core:
         return getattr(m, f"servo{servo_channel}_raw", math.nan)
 
     def gimbal_angles(self) -> mavtypes.GimbalAngles:
-        """Gimbal angles in degrees.
+        """Returns the current gimbal attitude angles in degrees from ``GIMBAL_DEVICE_ATTITUDE_STATUS``.
 
         Returns:
             mavtypes.GimbalAngles:
@@ -1595,7 +1595,7 @@ class _Core:
                 - yaw (float): Yaw in degrees.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``GIMBAL_DEVICE_ATTITUDE_STATUS`` message has been received.
         """
         m = self.get_msg(msg_type="GIMBAL_DEVICE_ATTITUDE_STATUS")
         if m is None:
@@ -1604,16 +1604,16 @@ class _Core:
         return mavtypes.GimbalAngles(roll=math.degrees(roll), pitch=math.degrees(pitch), yaw=math.degrees(yaw))
 
     def current_waypoint_seq(self, source_system: int|None = None) -> int|float:
-        """Current waypoint seq.
+        """Returns the active mission waypoint sequence number from ``MISSION_CURRENT``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            int|float: Waypoint sequence number.
+            int|float: Active waypoint sequence number.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``MISSION_CURRENT`` message has been received.
         """
         m = self.get_msg(
             msg_type="MISSION_CURRENT",
@@ -1624,16 +1624,16 @@ class _Core:
         return math.nan
 
     def is_waypoint_mission_completed(self, source_system: int|None = None) -> bool|None:
-        """Checks whether the waypoint mission is completed or not.
+        """Checks whether the active waypoint mission is completed using ``MISSION_CURRENT``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
-            bool|None: True if the mission is completed, False otherwise.
+            bool|None: ``True`` if the mission is completed, ``False`` otherwise, or ``None`` if unavailable.
 
         Note:
-            Returns None if no data has been received.
+            Returns ``None`` if no ``MISSION_CURRENT`` message has been received.
         """
         m = self.get_msg(
             msg_type="MISSION_CURRENT",
@@ -1646,19 +1646,19 @@ class _Core:
         return False
 
     def home_position(self, source_system: int|None = None) -> mavtypes.HomePosition:
-        """HOME position.
+        """Returns the cached ``HOME_POSITION`` coordinates.
 
         Args:
-            source_system (int|None): MAVLink source system of the HOME position. Defaults to the master's ID.
+            source_system (int|None): MAVLink source system ID. Defaults to the master's ID.
 
         Returns:
             mavtypes.HomePosition:
-                - latitude_home (float): HOME latitude.
-                - longitude_home (float): HOME longitude.
-                - altitude_home (float): HOME altitude (MSL).
+                - latitude_home (float): HOME latitude in degrees.
+                - longitude_home (float): HOME longitude in degrees.
+                - altitude_home (float): HOME altitude (MSL) in meters.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``HOME_POSITION`` message has been received.
         """
         m = self.get_msg(
             msg_type="HOME_POSITION",
@@ -1671,19 +1671,19 @@ class _Core:
         return mavtypes.HomePosition(latitude_home=lat, longitude_home=lon, altitude_home=alt)
 
     def ekf_origin(self, source_system: int|None = None) -> mavtypes.EkfOrigin:
-        """EKF origin.
+        """Returns the cached EKF origin from ``GPS_GLOBAL_ORIGIN``.
 
         Args:
-            source_system (int|None): MAVLink source system of the EKF origin. Defaults to the master's ID.
+            source_system (int|None): MAVLink source system ID. Defaults to the master's ID.
 
         Returns:
             mavtypes.EkfOrigin:
-                - latitude (float): EKF origin latitude.
-                - longitude (float): EKF origin longitude.
-                - altitude (float): EKF origin altitude (MSL).
+                - latitude (float): EKF origin latitude in degrees.
+                - longitude (float): EKF origin longitude in degrees.
+                - altitude (float): EKF origin altitude (MSL) in meters.
 
         Note:
-            All returned values are NaN if no data has been received.
+            All returned values are ``NaN`` if no ``GPS_GLOBAL_ORIGIN`` message has been received.
         """
         m = self.get_msg(
             msg_type="GPS_GLOBAL_ORIGIN",
@@ -1713,10 +1713,10 @@ class _Core:
             float: Distance in meters.
 
         Note:
-            - If relative_alt is None or NaN, relative altitude distance will not be considered.
-            - If alt is None or NaN, altitude distance will not be considered.
-            - If both relative_alt and alt are provided, alt takes priority.
-            - Returns NaN if no data has been received.
+            - If ``relative_alt`` is ``None`` or ``NaN``, relative altitude difference is ignored.
+            - If ``alt`` is ``None`` or ``NaN``, absolute altitude difference is ignored.
+            - If both ``relative_alt`` and ``alt`` are provided, ``alt`` takes priority.
+            - Returns ``NaN`` if no GPS data has been received.
         """
         gps = self.position_gps()
         if math.isnan(gps.lat) or math.isnan(gps.lon) or math.isnan(gps.relative_alt) or math.isnan(gps.alt):
@@ -1748,8 +1748,8 @@ class _Core:
             float: Distance in meters.
 
         Note:
-            - If z is None or NaN, the Z distance will not be considered.
-            - Returns NaN if no data has been received.
+            - If ``z`` is ``None`` or ``NaN``, the vertical (Down) distance is ignored.
+            - Returns ``NaN`` if no local position data has been received.
         """
         localpos = self.position_local()
         if math.isnan(localpos.x) or math.isnan(localpos.y) or math.isnan(localpos.z):
@@ -1764,42 +1764,42 @@ class _Core:
         )
 
     def get_latence_ms_with_sysidcompid(self, key: tuple[int, int]) -> int:
-        """Returns the estimated one-way latency between our system and (sysid, compid) in ms.
+        """Returns the estimated one-way link latency to ``(sysid, compid)`` in milliseconds.
 
         Args:
-            key (tuple[int, int]): (sysid, compid)
+            key (tuple[int, int]): Target ``(sysid, compid)`` tuple.
 
         Returns:
-            int: Latency in ms.
+            int: Estimated one-way latency in milliseconds.
 
         Note:
-            Returns NaN if no data has been received.
+            Returns ``NaN`` if no ``TIMESYNC`` response has been received.
         """
         return self.timesync_handler.get_latence_ms_with_sysidcompid(key=key)
 
     def last_statustext_from_sysidcompid(self, key: tuple[int, int]):
-        """Returns the last complete statustext received from (sysid, compid).
+        """Returns the last complete ``STATUSTEXT`` message received from ``(sysid, compid)``.
 
         Args:
-            key (tuple[int, int]): (sysid, compid)
+            key (tuple[int, int]): Source ``(sysid, compid)`` tuple.
 
         Returns:
-            MAVLink_message|None: Last complete STATUSTEXT received.
+            MAVLink_message|None: Last complete ``STATUSTEXT`` message received, or ``None``.
 
         Note:
-            Returns None if no complete STATUSTEXT has been received.
+            Returns ``None`` if no complete ``STATUSTEXT`` has been received from ``key``.
         """
         return self.statustext_receiver.last_statustext_from_sysidcompid(key=key)
 
     @staticmethod
     def quaternion_to_euler(q: list) -> mavtypes.Angles:
-        """Conversion from Quaternion to Euler.
+        """Converts a quaternion ``[w, x, y, z]`` into Euler angles.
 
         Args:
-            q (list): Quaternions.
+            q (list[float]): Quaternion components ``[w, x, y, z]``.
 
         Returns:
-            mavtypes.Angles: Euler angles.
+            mavtypes.Angles: Corresponding ``(roll, pitch, yaw)`` Euler angles in radians.
         """
         w, x, y, z = q
 
@@ -1839,9 +1839,9 @@ class _Core:
             float: Distance in meters.
 
         Note:
-            - If relative_alt_(i or f) is None or NaN, the relative altitude difference will not be considered.
-            - If alt_(i or f) is None or NaN, the altitude difference will not be considered.
-            - If both relative_alt and alt fields are provided, the alt field takes priority.
+            - If ``relative_alt_i`` or ``relative_alt_f`` is ``None`` or ``NaN``, the relative altitude difference is ignored.
+            - If ``alt_i`` or ``alt_f`` is ``None`` or ``NaN``, the absolute altitude difference is ignored.
+            - If both ``relative_alt_*`` and ``alt_*`` fields are provided, ``alt_*`` takes priority.
         """
         lat1 = math.radians(lat_f)
         lon1 = math.radians(lon_f)
@@ -1882,7 +1882,7 @@ class _Core:
             float: Distance in meters.
 
         Note:
-            If z_(i or f) is None or NaN, the Down distance will not be considered.
+            If ``z_i`` or ``z_f`` is ``None`` or ``NaN``, the Down distance is ignored.
         """
         if z_i is not None and not math.isnan(z_i) and z_f is not None and not math.isnan(z_f):
             return math.sqrt((x_f-x_i)**2+(y_f-y_i)**2+(z_f-z_i)**2)
@@ -1895,8 +1895,7 @@ class _Core:
             north_displacement: float,
             east_displacement: float
         ) -> mavtypes.GeographicPoint:
-        """Returns the GPS coordinates of a point from a Cartesian definition
-        (with the drone as the origin).
+        """Computes the GPS coordinates reached from an origin point given North/East displacements.
 
         Args:
             lat_origine (float): Latitude of the origin point (deg).
@@ -1906,11 +1905,8 @@ class _Core:
 
         Returns:
             mavtypes.GeographicPoint:
-                - latitude (float): Latitude of the GPS point (deg).
-                - longitude (float): Longitude of the GPS point (deg).
-
-        Note:
-            All returned values are NaN if no GPS data has been received.
+                - latitude (float): Resulting latitude (deg).
+                - longitude (float): Resulting longitude (deg).
         """
         start_point = (lat_origine, lon_origine)
         distance_meters = math.sqrt(north_displacement**2 + east_displacement**2)
@@ -1925,22 +1921,18 @@ class _Core:
             distance_m: float,
             bearing: float
         ) -> mavtypes.GeographicPoint:
-        """Returns the GPS coordinates of a point from a polar definition
-        (with the drone as the origin).
+        """Computes the GPS coordinates reached from an origin point given a distance and bearing.
 
         Args:
             lat_origine (float): Latitude of the origin point (deg).
             lon_origine (float): Longitude of the origin point (deg).
-            distance_m (float): Distance (m).
-            bearing (float): Bearing (deg).
+            distance_m (float): Geodesic distance (m).
+            bearing (float): Bearing angle in degrees (``0`` = North, ``90`` = East).
 
         Returns:
             mavtypes.GeographicPoint:
-                - latitude (float): Latitude of the GPS point (deg).
-                - longitude (float): Longitude of the GPS point (deg).
-
-        Note:
-            All returned values are NaN if no GPS data has been received.
+                - latitude (float): Resulting latitude (deg).
+                - longitude (float): Resulting longitude (deg).
         """
         start_point = (lat_origine, lon_origine)
         new_point = geopy.distance.distance(meters=distance_m).destination(start_point, bearing)

@@ -125,16 +125,16 @@ def setup_logger(
         add_timestamp_to_console: bool = False,
         add_timestamp_to_file: bool = False
     ) -> None:
-    """Set up the logger.
+    """Configures console and optional file handlers on a ``logging.Logger`` instance.
 
     Args:
-        logger (logging.Logger): Logger to set up.
-        log_file (str|None): Log file. None if no file logging is needed.
-        relative_path_to_cwd (bool): Path relative to current working directory or absolute.
-        clear_existing_logs (bool): Whether to clear existing logs or not.
-        debug_mode (bool): Indicates if debug mode is enabled.
-        add_timestamp_to_console (bool): Add time to console logs.
-        add_timestamp_to_file (bool): Add time to log file entries.
+        logger (logging.Logger): Logger instance to configure.
+        log_file (str|None): Output log file path, or ``None`` to disable file logging. Default: ``None``.
+        relative_path_to_cwd (bool): If ``True``, resolves ``log_file`` relative to the current working directory. Default: ``True``.
+        clear_existing_logs (bool): If ``True``, overwrites ``log_file`` (``w``); otherwise appends (``a``). Default: ``True``.
+        debug_mode (bool): If ``True``, sets level to ``logging.DEBUG``; otherwise ``logging.INFO``. Default: ``False``.
+        add_timestamp_to_console (bool): If ``True``, prefixes console logs with ``HH:MM:SS``. Default: ``False``.
+        add_timestamp_to_file (bool): If ``True``, includes ``HH:MM:SS`` timestamps in log file entries. Default: ``False``.
     """
     if logger.handlers:  # logger already configured
         return  # Skip configuration

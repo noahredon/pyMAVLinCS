@@ -13,18 +13,18 @@ from pymavlink import mavutil
 
 
 class MavThread:
-    """Manages Threads."""
+    """Manages background MAVLink reception, periodic ``HEARTBEAT`` sending, and thread-safe transmission."""
     def __init__(self,
             mavlincs,
             queue_maxsize: int = 100,
             msg_timeout: float = 1.0
         ):
-        """Manages Threads.
+        """Initializes the background MAVLink thread manager.
 
         Args:
-            mavlincs (MAVLinCS): MAVLinCS object linked.
-            queue_maxsize (int): Maximum size of the message queue.
-            msg_timeout (float): Timeout in seconds to consider a received message as too old.
+            mavlincs (MAVLinCS): Linked ``MAVLinCS`` instance.
+            queue_maxsize (int): Maximum number of buffered messages in the receive queue. Default: ``100``.
+            msg_timeout (float): Maximum age in seconds before a queued message is discarded as stale. Default: ``1.0``.
         """
         mavlincs.logger.debug("Initializing MavThread..")
 
@@ -73,15 +73,15 @@ class MavThread:
         self._mavlincs.master.mav.send = self.__send
 
     def is_thread_active(self) -> bool:
-        """Indicates whether the thread is active.
+        """Indicates whether the background thread is currently running.
 
         Returns:
-            bool: True if the thread is active, False otherwise.
+            bool: ``True`` if the thread is active, ``False`` otherwise.
         """
         return not self._thread_disabled.is_set()
 
     def start_thread(self):
-        """Starts the Thread."""
+        """Starts the background reception and ``HEARTBEAT`` thread."""
         if not self.is_thread_active(): # Thread is closed
             self._mavlincs.logger.debug("Starting Thread..")
             self._thread_disabled.clear()
@@ -105,14 +105,17 @@ class MavThread:
             self._mavlincs.logger.warning("Thread already closed but attempting to close it: aborting")
 
     def recv_msg(self):
-        '''Message receive routine (same logic as the pymavlink one)
-        
+        """Pops and returns the oldest non-expired MAVLink message from the queue (same logic as pymavlink).
+
         Traverses the queue from oldest to newest:
 
-        - if a message is too old (t - timestamp > last_msg_timeout) -> remove it and continue
-        - if a valid message is found -> return it (newer messages remain in the queue)
-        - if no valid message -> queue becomes empty and return None
-        '''
+        - If a message is too old (``t - timestamp > last_msg_timeout``), discards it and continues.
+        - If a valid message is found, returns it (newer messages remain in the queue).
+        - If no valid message remains, empties the queue and returns ``None``.
+
+        Returns:
+            MAVLink_message|None: Next valid message, or ``None`` if the queue is empty.
+        """
         t = time.time()
 
         with self._lock:
@@ -135,7 +138,11 @@ class MavThread:
             return None
 
     def select(self, timeout):
-        '''Wait for up to timeout seconds for more data (same logic as the pymavlink one)'''
+        """Waits up to ``timeout`` seconds for incoming messages to arrive (same logic as pymavlink).
+
+        Args:
+            timeout (float|None): Maximum wait time in seconds.
+        """
         self._msg_received.wait(timeout=timeout)
 
     def _heartbeat_sent_callback(self):
@@ -268,31 +275,31 @@ class _PendingText(object):
 
 
 class StatustextReceiver:
-    """Manages the reception of statustext messages split into chunks"""
+    """Manages the reception and reassembly of multi-chunk ``STATUSTEXT`` messages."""
     def __init__(self):
-        """Initializes the object"""
+        """Initializes the ``STATUSTEXT`` receiver."""
         self._statustexts_by_sysidcompid: dict[tuple[int, int], dict[int, _PendingText]] = {}
         self._last_statustext: dict = {}
     
     def last_statustext_from_sysidcompid(self, key: tuple[int, int]):
-        """Returns the last complete statustext received from (sysid, compid).
+        """Returns the last complete ``STATUSTEXT`` received from ``(sysid, compid)``.
 
         Args:
-            key (tuple[int, int]): (sysid, compid)
+            key (tuple[int, int]): Source ``(sysid, compid)`` tuple.
 
         Returns:
-            MAVLink_message | None: Last complete STATUSTEXT received. None if no message exists.
+            MAVLink_message|None: Last complete ``STATUSTEXT`` received, or ``None`` if none exists.
         """
         return self._last_statustext.get(key, None)
     
     def parse(self, m):
-        """Adds a STATUSTEXT message to the receiver
+        """Feeds an incoming ``STATUSTEXT`` chunk into the receiver.
 
         Args:
-            m (MAVLink_message): Latest STATUSTEXT received.
+            m (MAVLink_message): Incoming ``STATUSTEXT`` message chunk.
 
         Returns:
-            MAVLink_message | None: Complete STATUSTEXT or None if incomplete.
+            MAVLink_message|None: Reassembled ``STATUSTEXT`` message once complete, or ``None`` if incomplete.
         """
         key = (m.get_srcSystem(), m.get_srcComponent())
         if key not in self._statustexts_by_sysidcompid:
@@ -319,20 +326,20 @@ class StatustextReceiver:
 
 
 class TimesyncHandler:
-    """Manages the TIMESYNC protocol"""
+    """Manages the MAVLink ``TIMESYNC`` protocol and estimates one-way link latency."""
     def __init__(self,
             master: mavutil.mavfile,
             send_automatic_timesync: bool,
             timesync_delay: int,
             logger: logging.Logger
         ):
-        """Initializes the object.
+        """Initializes the ``TIMESYNC`` handler.
 
         Args:
-            master (mavutil.mavfile): Master connection.
-            send_automatic_timesync (bool): Whether to send TIMESYNC automatically.
-            timesync_delay (int): Waiting time between two TIMESYNC messages.
-            logger (logging.Logger): Logger to use.
+            master (mavutil.mavfile): Active pymavlink master connection.
+            send_automatic_timesync (bool): Whether to broadcast ``TIMESYNC`` automatically.
+            timesync_delay (int): Delay (in ``HEARTBEAT`` intervals / seconds) between automatic ``TIMESYNC`` broadcasts.
+            logger (logging.Logger): Logger instance to use.
         """
         self._logger: logging.Logger = logger
         self._master: mavutil.mavfile = master
@@ -355,10 +362,10 @@ class TimesyncHandler:
         self._master = master
 
     def send_timesync(self) -> bool:
-        """Sends a TIMESYNC broadcast to obtain connection latencies.
+        """Broadcasts a ``TIMESYNC`` request to measure connection latencies.
 
         Returns:
-            bool: True if the command was sent, False otherwise.
+            bool: ``True`` if the message was sent, ``False`` otherwise.
         """
         # To check different latencies, use latency = self.get_latence_ms_with_sysidcompid(key)
         if self._master is None:
@@ -368,10 +375,10 @@ class TimesyncHandler:
         return True
     
     def timesync_sent_callback(self, m):
-        """Call on each TIMESYNC sent.
+        """Records outgoing ``TIMESYNC`` request timestamps.
 
         Args:
-            m (MAVLink_message): TIMESYNC message sent.
+            m (MAVLink_message): Sent ``TIMESYNC`` message.
         """
         if m.tc1 == 0: # Sending a request
             if m.ts1 not in self._all_ts1_sent:
@@ -380,7 +387,7 @@ class TimesyncHandler:
                 self._all_ts1_sent.pop(0) # Prevent list from growing too large
     
     def _heartbeat_sent_callback(self):
-        """Call on each HEARTBEAT sent."""
+        """Called on each outgoing ``HEARTBEAT``."""
         if self._send_automatic_timesync:
             if self._nb_heartbeat_since_last_timesync >= self._timesync_delay:
                 self.send_timesync()
@@ -389,13 +396,13 @@ class TimesyncHandler:
                 self._nb_heartbeat_since_last_timesync += 1
     
     def parse(self, m) -> bool:
-        """Call upon reception of a TIMESYNC message.
+        """Processes an incoming ``TIMESYNC`` message (updates latency on responses, replies to requests).
 
         Args:
-            m (MAVLink_message): TIMESYNC message received.
+            m (MAVLink_message): Received ``TIMESYNC`` message.
 
         Returns:
-            bool: True if it is a response to one of our TIMESYNC messages, False otherwise.
+            bool: ``True`` if ``m`` is a response to one of our ``TIMESYNC`` requests, ``False`` otherwise.
         """
         tc1 = m.tc1
         ts1 = m.ts1
@@ -414,25 +421,25 @@ class TimesyncHandler:
             return False
     
     def get_latence_ms_with_sysidcompid(self, key: tuple[int, int]) -> int:
-        """Returns the estimated one-way latency between our system and (sysid, compid) in ms.
-        
+        """Returns the estimated one-way latency between our system and ``(sysid, compid)`` in ms.
+
         Args:
-            key (tuple[int, int]): (sysid, compid)
-        
+            key (tuple[int, int]): Target ``(sysid, compid)`` tuple.
+
         Returns:
-            int: Latency in ms. NaN if no data received.
+            int: Estimated one-way latency in milliseconds, or ``NaN`` if no data has been received.
         """
         return self._latence_ms_by_sysidcompid.get(key, nan)
 
 
 class MavLogger:
-    """Handles logging to a file"""
+    """Records MAVLink traffic into a standard binary ``.tlog`` file."""
     def __init__(self, file: str | None, relative_path_to_cwd: bool = True):
-        """Initializes the object
+        """Initializes the binary ``.tlog`` logger.
 
         Args:
-            file (str | None): Name of the tlog file.
-            relative_path_to_cwd (bool): Path relative to current working directory or not.
+            file (str|None): Output ``.tlog`` file path, or ``None`` to disable logging.
+            relative_path_to_cwd (bool): If ``True``, resolves ``file`` relative to the current working directory. Default: ``True``.
         """
         self.file = file
         if file is not None:

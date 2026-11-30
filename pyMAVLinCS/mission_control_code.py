@@ -3,9 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 class MCC:
-    """
-    Class representing an MCC (Mission Control Code) with various properties, levels, and descriptions.
-    Allows categorization of MCCs based on their value and associates descriptions with them.
+    """Represents a Mission Control Code (``MCC``) with a unique numeric value, name, level, and description.
+
+    Allows categorizing custom synchronization events and looking them up by value or name.
     """
 
     # Static dictionary to store MCC instances by value
@@ -15,7 +15,7 @@ class MCC:
     _registry_by_name: dict[str, 'MCC'] = {}
 
     def __init_subclass__(cls, **kwargs):
-        """Create automatically a new registry for each subclass of MCC."""
+        """Automatically creates an isolated registry for each subclass of ``MCC``."""
         super().__init_subclass__(**kwargs)
         cls._registry_by_value = {0: EMPTY}
         cls._registry_by_name = {"EMPTY": EMPTY}
@@ -25,14 +25,13 @@ class MCC:
                  name: str,
                  level: str,
                  description: str):
-        """
-        Initializes a new MCC object.
+        """Initializes a new ``MCC`` object.
 
         Args:
-            value (int): The unique numeric value associated with the MCC.
-            name (str): The name of the MCC.
-            level (str): Type of MCC (e.g., SUCCESS).
-            description (str): A short description of the MCC.
+            value (int): Unique numeric value associated with the ``MCC``.
+            name (str): Unique name of the ``MCC``.
+            level (str): Severity / category label (e.g., ``SUCCESS``, ``ERROR``).
+            description (str): Short human-readable description of the ``MCC``.
         """
         self.value = value
         self.name = name
@@ -79,17 +78,25 @@ class MCC:
 
     @classmethod
     def get(cls, value: int) -> 'MCC':
-        """
-        Retrieves an MCC object by its numeric value.
-        Returns EMPTY if no MCC exists with this value.
+        """Retrieves an ``MCC`` instance by its numeric value.
+
+        Args:
+            value (int): Numeric ``MCC`` value to look up.
+
+        Returns:
+            MCC: Matching ``MCC`` instance, or ``EMPTY`` if no ``MCC`` exists with this value.
         """
         return cls._registry_by_value.get(value, EMPTY)
 
     @classmethod
     def get_name(cls, name: str) -> 'MCC':
-        """
-        Retrieves an MCC object by its name.
-        Returns EMPTY if no MCC exists with this name.
+        """Retrieves an ``MCC`` instance by its name.
+
+        Args:
+            name (str): Name of the ``MCC`` to look up.
+
+        Returns:
+            MCC: Matching ``MCC`` instance, or ``EMPTY`` if no ``MCC`` exists with this name.
         """
         return cls._registry_by_name.get(name, EMPTY)
 

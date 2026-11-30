@@ -5,6 +5,7 @@
 from typing import NamedTuple, TypedDict
 
 class DataInit(TypedDict):
+    """Connection initialization parameters stored by ``MAVLinCS``."""
     address: str
     target_system: int | None
     source_system: int
@@ -16,40 +17,45 @@ class DataInit(TypedDict):
     command_ack_to_hide: None|int|list[int]|tuple[int]
 
 class GPSPosition(NamedTuple):
+    """Global GPS coordinates from ``GLOBAL_POSITION_INT``."""
     lat: float
-    """latitude in degrees."""
+    """Latitude in degrees."""
     lon: float
-    """longitude in degrees."""
+    """Longitude in degrees."""
     relative_alt: float
-    """relative altitude in meters."""
+    """Relative altitude in meters."""
     alt: float
-    """absolute altitude (MSL) in meters."""
+    """Absolute altitude (MSL) in meters."""
 
 class LocalPosition(NamedTuple):
+    """Local NED position from ``LOCAL_POSITION_NED``."""
     x: float
-    """North (m)."""
+    """North coordinate in meters."""
     y: float
-    """East (m)."""
+    """East coordinate in meters."""
     z: float
-    """Down (m)."""
+    """Down coordinate in meters."""
 
 class Angles(NamedTuple):
+    """Euler attitude angles from ``ATTITUDE``."""
     roll: float
-    """Rotation around the longitudinal axis (front-back) ([-pi ; +pi] rad)."""
+    """Rotation around the longitudinal axis (front-back), in ``[-pi, +pi]`` rad."""
     pitch: float
-    """Rotation around the lateral axis (left-right) ([-pi ; +pi] rad)."""
+    """Rotation around the lateral axis (left-right), in ``[-pi, +pi]`` rad."""
     yaw: float
-    """Rotation around the vertical axis (up-down) ([-pi ; +pi] rad)."""
+    """Rotation around the vertical axis (up-down), in ``[-pi, +pi]`` rad."""
 
 class AnglesRates(NamedTuple):
+    """Angular velocities from ``ATTITUDE``."""
     rollspeed: float
-    """Rotation speed around the longitudinal axis (front-back) (rad/s)."""
+    """Rotation speed around the longitudinal axis (front-back) in rad/s."""
     pitchspeed: float
-    """Rotation speed around the lateral axis (left-right) (rad/s)."""
+    """Rotation speed around the lateral axis (left-right) in rad/s."""
     yawspeed: float
-    """Rotation speed around the vertical axis (up-down) (rad/s)."""
+    """Rotation speed around the vertical axis (up-down) in rad/s."""
 
 class Speed(NamedTuple):
+    """NED velocity vector from ``GLOBAL_POSITION_INT``."""
     vx: float
     """Velocity in m/s towards North."""
     vy: float
@@ -58,28 +64,31 @@ class Speed(NamedTuple):
     """Velocity in m/s downwards."""
 
 class VfrHud(NamedTuple):
+    """Aeronautical HUD metrics from ``VFR_HUD``."""
     airspeed: float
     """Current airspeed in m/s."""
     groundspeed: float
     """Current horizontal ground speed in m/s."""
     heading: int | float
-    """Current compass heading in degrees (0-360, 0=North)."""
+    """Current compass heading in degrees (``0``-``360``, ``0`` = North)."""
     throttle: int | float
-    """Current throttle setting in percent (0-100)."""
+    """Current throttle setting in percent (``0``-``100``)."""
     alt: float
     """Current altitude (MSL) in meters."""
     climb: float
     """Current climb rate in m/s."""
 
 class Wind(NamedTuple):
+    """Wind speed and direction estimate from ``WIND``."""
     direction: float
-    """Wind direction (that wind is coming from) in degrees."""
+    """Wind direction (direction wind is coming from) in degrees."""
     speed: float
-    """Horizontal wind speed in ground plane in m/s."""
+    """Horizontal wind speed in the ground plane in m/s."""
     speed_z: float
     """Vertical wind speed in m/s."""
 
 class NavControllerOutput(NamedTuple):
+    """Navigation controller state from ``NAV_CONTROLLER_OUTPUT``."""
     nav_roll: float
     """Current desired roll in degrees."""
     nav_pitch: float
@@ -87,31 +96,33 @@ class NavControllerOutput(NamedTuple):
     nav_bearing: int | float
     """Current desired heading in degrees."""
     target_bearing: int | float
-    """Bearing to current waypoint/target in degrees."""
+    """Bearing to the current waypoint/target in degrees."""
     wp_dist: int | float
-    """Distance to active waypoint in meters."""
+    """Distance to the active waypoint in meters."""
     alt_error: float
     """Current altitude error in meters."""
     aspd_error: float
     """Current airspeed error in m/s."""
     xtrack_error: float
-    """Current crosstrack error on x-y plane in meters."""
+    """Current crosstrack error on the X-Y plane in meters."""
 
 class EkfStatus(NamedTuple):
+    """EKF health flags and innovation variances from ``EKF_STATUS_REPORT``."""
     flags: int | float
-    """EKF_STATUS_FLAGS bitmask indicating active EKF estimator states."""
+    """``EKF_STATUS_FLAGS`` bitmask indicating active EKF estimator states."""
     velocity_variance: float
-    """Velocity variance ratio (values >= 1.0 indicate poor health)."""
+    """Velocity variance ratio (values ``>= 1.0`` indicate poor health)."""
     pos_horiz_variance: float
-    """Horizontal position variance ratio (values >= 1.0 indicate poor health)."""
+    """Horizontal position variance ratio (values ``>= 1.0`` indicate poor health)."""
     pos_vert_variance: float
-    """Vertical position variance ratio (values >= 1.0 indicate poor health)."""
+    """Vertical position variance ratio (values ``>= 1.0`` indicate poor health)."""
     compass_variance: float
-    """Compass variance ratio (values >= 1.0 indicate poor health)."""
+    """Compass variance ratio (values ``>= 1.0`` indicate poor health)."""
     terrain_alt_variance: float
-    """Terrain altitude variance ratio (values >= 1.0 indicate poor health)."""
+    """Terrain altitude variance ratio (values ``>= 1.0`` indicate poor health)."""
 
 class GimbalAngles(NamedTuple):
+    """Gimbal attitude angles in degrees from ``GIMBAL_DEVICE_ATTITUDE_STATUS``."""
     roll: float
     """Roll in degrees."""
     pitch: float
@@ -120,53 +131,58 @@ class GimbalAngles(NamedTuple):
     """Yaw in degrees."""
 
 class HomePosition(NamedTuple):
+    """Vehicle HOME coordinates from ``HOME_POSITION``."""
     latitude_home: float
-    """HOME latitude."""
+    """HOME latitude in degrees."""
     longitude_home: float
-    """HOME longitude."""
+    """HOME longitude in degrees."""
     altitude_home: float
-    """HOME altitude (MSL)."""
+    """HOME altitude (MSL) in meters."""
 
 class EkfOrigin(NamedTuple):
+    """EKF global origin from ``GPS_GLOBAL_ORIGIN``."""
     latitude: float
-    """EKF origin latitude."""
+    """EKF origin latitude in degrees."""
     longitude: float
-    """EKF origin longitude."""
+    """EKF origin longitude in degrees."""
     altitude: float
-    """EKF origin altitude (MSL)."""
+    """EKF origin altitude (MSL) in meters."""
 
 class GeographicPoint(NamedTuple):
+    """2D GPS coordinate pair."""
     latitude: float
-    """Latitude of the GPS point (deg)."""
+    """Latitude of the GPS point in degrees."""
     longitude: float
-    """Longitude of the GPS point (deg)."""
+    """Longitude of the GPS point in degrees."""
 
 class MissionItem(NamedTuple):
+    """Single MAVLink mission, geofence, or rally item."""
     command: int
-    """MAV_CMD | Waypoint action (e.g., mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)."""
+    """``MAV_CMD`` | Waypoint action (e.g., ``mavutil.mavlink.MAV_CMD_NAV_WAYPOINT``)."""
     x: float = 0.0
     """Latitude in degrees (global frame) or X position in meters (local frame)."""
     y: float = 0.0
     """Longitude in degrees (global frame) or Y position in meters (local frame)."""
     z: float = 0.0
-    """Altitude in meters (relative or absolute, depending on the frame)."""
+    """Altitude in meters (relative or absolute, depending on ``frame``)."""
     frame: int = 3
-    """MAV_FRAME | Coordinate system of the waypoint (default is 3 = MAV_FRAME_GLOBAL_RELATIVE_ALT)."""
+    """``MAV_FRAME`` | Coordinate system of the waypoint (default is ``3`` = ``MAV_FRAME_GLOBAL_RELATIVE_ALT``)."""
     param1: float = 0.0
-    """param1 (depending on the command)."""
+    """Command-specific ``param1``."""
     param2: float = 0.0
-    """param2 (depending on the command)."""
+    """Command-specific ``param2``."""
     param3: float = 0.0
-    """param3 (depending on the command)."""
+    """Command-specific ``param3``."""
     param4: float = 0.0
-    """param4 (depending on the command)."""
+    """Command-specific ``param4``."""
 
 class MissionPlan(NamedTuple):
+    """Complete mission plan loaded from or saved to a ``.waypoints`` or ``.plan`` file."""
     waypoints: list[MissionItem]
     """Ordered list of flight mission items (1st element = 1st mission command; excludes ArduPilot's internal seq 0 HOME slot)."""
     geofence: list[MissionItem] | tuple[MissionItem, ...] = ()
-    """List of geofence items (MAV_CMD_NAV_FENCE_*)."""
+    """List of geofence items (``MAV_CMD_NAV_FENCE_*``)."""
     rally_points: list[MissionItem] | tuple[MissionItem, ...] = ()
-    """List of rally point items (MAV_CMD_NAV_RALLY_POINT)."""
+    """List of rally point items (``MAV_CMD_NAV_RALLY_POINT``)."""
     home_position: HomePosition | None = None
     """Planned HOME position (latitude, longitude, altitude MSL) if specified in the file."""
