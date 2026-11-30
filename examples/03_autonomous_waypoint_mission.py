@@ -90,6 +90,10 @@ def main():
             print("Failed to start mission.")
             return
 
+        # Wait explicitly for the takeoff waypoint (seq=1 on ArduPilot) to be reached
+        if drone.wait_mission_item_reached(seq=1, timeout=30):
+            print("Takeoff waypoint (#1) reached!")
+
         # 3. Monitor mission progress (demonstrating pause_mission() / resume_mission() once at Waypoint #2)
         last_seq = -1
         did_pause_demo = False

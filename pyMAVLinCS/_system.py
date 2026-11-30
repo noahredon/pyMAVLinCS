@@ -827,3 +827,58 @@ class _System(_Core):
         else:
             self.logger.error("Timeout: stop waiting for MISSION_ACK")
             return None
+
+    def wait_mission_item_reached(self,
+            seq: int,
+            timeout: float|None = None,
+            source_system: int|None = None
+        ) -> bool|None:
+        """Waits until a ``MISSION_ITEM_REACHED`` message is received for a specific mission sequence index.
+
+        Args:
+            seq (int): Mission item sequence number to wait for (``>= 0``).
+            timeout (float|None): Waiting timeout in seconds. ``0`` skips waiting (returns ``None``). ``None`` means no timeout. Default: ``None``.
+            source_system (int|None): MAVLink source system ID to monitor. Defaults to ``master.target_system``.
+
+        Returns:
+            bool|None: ``True`` once ``MISSION_ITEM_REACHED`` with ``seq`` is received, ``False`` if ``seq`` is invalid, or ``None`` if ``timeout == 0``, ``mission_ended`` is ``True``, or the wait timed out.
+
+        Note:
+            - ``seq`` matches the flight controller's MAVLink sequence numbering (same as ``current_waypoint_seq()``
+              and ``set_current_waypoint()``): on ArduPilot, the first flight mission item is ``1`` (``0`` is HOME);
+              on PX4, the first mission item is ``0``.
+            - Returns ``None`` if ``mission_ended`` is ``True`` or no matching ``MISSION_ITEM_REACHED`` is received before ``timeout``.
+        """
+        if timeout == 0:
+            self.logger.warning("Zero timeout: not waiting for MISSION_ITEM_REACHED")
+            return None
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+            self.logger.error("Invalid mission item sequence number: %s (must be an integer >= 0)", seq)
+            return False
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: stop waiting for MISSION_ITEM_REACHED")
+            return None
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return None
+
+        if source_system is None:
+            source_system = self.master.target_system
+
+        self.logger.info("Waiting for MISSION_ITEM_REACHED (seq=%s)..", seq)
+        m = self.recv_match(
+            type="MISSION_ITEM_REACHED",
+            condition=f"MISSION_ITEM_REACHED.seq == {seq}",
+            blocking=True,
+            timeout=timeout,
+            source_system=source_system
+        )
+
+        if m is not None:
+            self.logger.info("Mission item seq=%s reached", seq)
+            return True
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: stop waiting for MISSION_ITEM_REACHED")
+            return None
+        self.logger.error("Timeout: stop waiting for MISSION_ITEM_REACHED (seq=%s)", seq)
+        return None

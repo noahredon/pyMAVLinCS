@@ -59,6 +59,10 @@ def test_mission_started_in_air(drone):
     assert drone.resume_mission(timeout_ack=3, timeout_set_mode=4) is True
     assert drone.mode() == "AUTO"
 
+    # Wait for each waypoint to be explicitly reported via MISSION_ITEM_REACHED
+    assert drone.wait_mission_item_reached(1, timeout=45) is True
+    assert drone.wait_mission_item_reached(2, timeout=45) is True
+
     assert _wait_mission_completion(drone, timeout=90) is True
 
     assert drone.land(timeout_land=60) is True

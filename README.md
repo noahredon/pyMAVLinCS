@@ -106,7 +106,7 @@ Implement robust, blocking operations with timeout and abort support:
 - 🔒 **Arming Synchronization:** Wait until motors are confirmed armed or disarmed (`wait_motors_armed`, `wait_motors_disarmed`).
 - ✈️ **Mode Synchronization:** Wait for a flight mode transition to complete (`wait_mode_changed`).
 - 📍 **Navigation Synchronization:** Wait for a 3D GPS fix (`wait_gps_3d_fix`), HOME position reception (`wait_for_home`), or target proximity in GPS/local coordinates (`wait_proximity_with_gps_pos`, `wait_proximity_with_local_pos`).
-- 📝 **Command & Mission Acknowledgments:** Block execution until a specific `COMMAND_ACK` or `MISSION_ACK` is received and validated (`wait_command_ack`, `wait_mission_ack`).
+- 📝 **Command & Mission Acknowledgments:** Block execution until a specific `COMMAND_ACK`, `MISSION_ACK`, or `MISSION_ITEM_REACHED` event is received (`wait_command_ack`, `wait_mission_ack`, `wait_mission_item_reached`).
 
 ***
 

@@ -2319,6 +2319,69 @@ def test_pause_and_resume_mission_offline(tmp_path):
         mav.close()
 
 
+def test_wait_mission_item_reached_offline(tmp_path):
+    """Tests wait_mission_item_reached() matching, filtering, timeouts, invalid seq, and mission_ended abort."""
+    import threading
+    from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+
+    mav = MAVLinCS(
+        address="udpout:127.0.0.1:14597",
+        timeout_heartbeat=0,
+        mavlogfile=str(tmp_path / "wait_item_reached.tlog"),
+        relative_path_to_cwd=False,
+        pos_rate=0,
+    )
+    try:
+        mav.master.target_system = 1
+        ap1 = mavlink2.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        ap2 = mavlink2.MAVLink(None, srcSystem=2, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(ap_mav, seq):
+            raw = ap_mav.mission_item_reached_encode(seq).pack(ap_mav)
+            parsed = mav.master.mav.parse_char(raw)
+            if parsed is not None:
+                parsed._timestamp = time.time()
+                with mav.mavthread._lock:
+                    mav.mavthread._queue.append(parsed)
+                    mav.mavthread._msg_received.set()
+
+        # 1. Invalid seq values rejected immediately
+        for bad_seq in (-1, True, False, 1.5, "1"):
+            assert mav.wait_mission_item_reached(bad_seq, timeout=1.0) is False
+
+        # 2. Zero timeout returns None immediately
+        assert mav.wait_mission_item_reached(1, timeout=0) is None
+
+        # 3. Ignores other seq (seq=1) and wrong source_system (sysid=2, seq=2), succeeds on (sysid=1, seq=2)
+        def feeder():
+            time.sleep(0.05)
+            inject(ap1, 1)
+            time.sleep(0.05)
+            inject(ap2, 2)
+            time.sleep(0.05)
+            inject(ap1, 2)
+
+        t = threading.Thread(target=feeder, daemon=True)
+        t.start()
+        assert mav.wait_mission_item_reached(2, timeout=2.0) is True
+        t.join(timeout=1.0)
+
+        # 4. Timeout returns None when target seq does not arrive
+        assert mav.wait_mission_item_reached(99, timeout=0.2) is None
+
+        # 5. mission_ended aborts blocking wait and returns None
+        def stopper():
+            time.sleep(0.1)
+            mav.mission_ended = True
+
+        t_stop = threading.Thread(target=stopper, daemon=True)
+        t_stop.start()
+        assert mav.wait_mission_item_reached(5, timeout=5.0) is None
+        t_stop.join(timeout=1.0)
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False
@@ -2351,6 +2414,7 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert math.isnan(drone.wait_for_home(timeout=0).latitude_home)
     assert drone.wait_command_ack(command=400, timeout=0) is None
     assert drone.wait_mission_ack(timeout=0) is None
+    assert drone.wait_mission_item_reached(1, timeout=0) is None
 
     # Test blocking via allow_actions = False
     drone.allow_actions = False
@@ -2442,4 +2506,5 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert math.isnan(drone.wait_for_home(timeout=1).latitude_home)
     assert drone.wait_command_ack(command=400, timeout=1) is None
     assert drone.wait_mission_ack(timeout=1) is None
+    assert drone.wait_mission_item_reached(1, timeout=1) is None
     assert drone.recv_match(type="HEARTBEAT", blocking=True, timeout=1) is None
