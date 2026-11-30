@@ -2769,6 +2769,83 @@ def test_all_parameters_and_param_files_offline(tmp_path):
         mav.close()
 
 
+def test_monotonic_clock_resilience_offline(monkeypatch):
+    """Tests that wait loops, boot timers, message freshness, and TIMESYNC RTT ignore wall-clock (NTP/GPS) jumps."""
+    import threading
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        real_time = time.time
+        real_time_ns = time.time_ns
+        offset_s = [0.0]
+
+        monkeypatch.setattr(time, "time", lambda: real_time() + offset_s[0])
+        monkeypatch.setattr(time, "time_ns", lambda: real_time_ns() + int(offset_s[0] * 1e9))
+
+        # 1. time_boot / time_boot_ms must not jump or become negative when wall clock shifts +/- 3600 s
+        offset_s[0] = -3600.0
+        assert 0 <= mav.time_boot < 10
+        assert 0 <= mav.time_boot_ms < 10_000
+        offset_s[0] = +3600.0
+        assert 0 <= mav.time_boot < 10
+        assert 0 <= mav.time_boot_ms < 10_000
+
+        # 2. recv_match(), wait_motors_armed(), and wait_for_home() must honor real timeout
+        # even if wall-clock jumps backward (no hang) or forward (no premature timeout) mid-wait.
+        for jump in (-3600.0, +3600.0):
+            offset_s[0] = 0.0
+
+            def _trigger_jump():
+                time.sleep(0.04)
+                offset_s[0] = jump
+
+            for fn in (
+                lambda: mav.recv_match(type="HEARTBEAT", blocking=True, timeout=0.12),
+                lambda: mav.wait_motors_armed(timeout=0.12),
+                lambda: mav.wait_for_home(timeout=0.12),
+            ):
+                offset_s[0] = 0.0
+                t = threading.Thread(target=_trigger_jump, daemon=True)
+                t0 = time.monotonic()
+                t.start()
+                fn()
+                elapsed = time.monotonic() - t0
+                t.join(timeout=1.0)
+                assert 0.10 <= elapsed < 0.60, f"Wall-clock jump {jump:+}s broke timeout (elapsed={elapsed:.3f}s)"
+
+        # 3. get_msg(max_age=...) must stay accurate even if wall clock jumped +3600 s when msg arrived
+        # and then snapped back (regression check for NTP backward step).
+        offset_s[0] = +3600.0
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        hb_pkt = ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR,
+            mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+            4,
+            mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap_mav)
+        hb_decoded = mav.master.mav.decode(bytearray(hb_pkt))
+        mav.master.post_message(hb_decoded)
+        offset_s[0] = 0.0
+        assert mav.get_msg("HEARTBEAT", max_age=5.0) is not None
+        assert mav.get_msg("HEARTBEAT", max_age=0.0) is None
+
+        # 4. TimesyncHandler RTT must stay near 0 ms despite +/- 3600 s wall-clock jump
+        offset_s[0] = 0.0
+        ts_handler = mav.timesync_handler
+        ts1 = ts_handler._ts1
+        ts_handler._all_ts1_sent.append(ts1)
+        offset_s[0] = +3600.0
+
+        pkt = ap_mav.timesync_encode(tc1=123456, ts1=ts1).pack(ap_mav)
+        decoded = mav.master.mav.decode(bytearray(pkt))
+        assert ts_handler.parse(decoded) is True
+        latency_ms = ts_handler.get_latence_ms_with_sysidcompid((1, 1))
+        assert 0 <= latency_ms < 1000
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False

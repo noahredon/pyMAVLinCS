@@ -127,7 +127,7 @@ class _System(_Core):
         if pstate is not None:
             pstate.params.pop(parameter, None)
 
-        start_time = time.time()
+        start_time = time.monotonic()
         last_send_time = start_time
         self.master.mav.param_request_read_send(
             target_system,
@@ -148,7 +148,7 @@ class _System(_Core):
                 self.logger.info("Got parameter %s = %s", parameter, val)
                 return val
 
-            now = time.time()
+            now = time.monotonic()
             if timeout is not None and now - start_time >= timeout:
                 self.logger.error("Timeout: unable to read parameter %s", parameter)
                 return math.nan
@@ -163,7 +163,7 @@ class _System(_Core):
                     "No PARAM_VALUE received for %s: retrying PARAM_REQUEST_READ (attempt %s/%s)..",
                     parameter, retries, max_retries
                 )
-                last_send_time = time.time()
+                last_send_time = time.monotonic()
                 self.master.mav.param_request_read_send(
                     target_system,
                     mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
@@ -274,7 +274,7 @@ class _System(_Core):
 
         self.master.message_hooks = [*self.master.message_hooks, _param_hook]
         try:
-            start_time = time.time()
+            start_time = time.monotonic()
             last_activity = start_time
             last_seen_len = 0
             retries = 0
@@ -299,7 +299,7 @@ class _System(_Core):
                     self.logger.info("Downloaded complete parameter table (%d parameters)", len(result))
                     return result
 
-                now = time.time()
+                now = time.monotonic()
                 if cur_len > last_seen_len:
                     last_seen_len = cur_len
                     last_activity = now
@@ -585,7 +585,7 @@ class _System(_Core):
         if pstate is not None:
             pstate.params.pop(parameter, None)
 
-        start_time = time.time()
+        start_time = time.monotonic()
         last_send_time = start_time
         self.master.mav.param_set_send(
             target_system, # target_system
@@ -617,7 +617,7 @@ class _System(_Core):
                 )
                 return False
 
-            now = time.time()
+            now = time.monotonic()
             if timeout_ack is not None and now - start_time >= timeout_ack:
                 self.logger.critical("Setting parameter %s timed out", parameter)
                 return False
@@ -635,7 +635,7 @@ class _System(_Core):
                     "No PARAM_VALUE confirmation for %s: retrying PARAM_SET (attempt %s/%s)..",
                     parameter, retries, max_retries
                 )
-                last_send_time = time.time()
+                last_send_time = time.monotonic()
                 self.master.mav.param_set_send(
                     target_system,
                     mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
@@ -786,7 +786,7 @@ class _System(_Core):
             return None
 
         self.logger.info("Waiting for armament..")
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             armed = self.motors_armed(source_system=source_system)
             if self.mission_ended:
@@ -797,7 +797,7 @@ class _System(_Core):
                 self.logger.info("Drone armed: stop waiting for armament")
                 return True
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > start_time + timeout:
                 self.logger.error("Timeout: stop waiting for armament")
                 return armed
             time.sleep(0.05)
@@ -820,7 +820,7 @@ class _System(_Core):
             return None
 
         self.logger.info("Waiting for disarmament..")
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             disarmed = self.motors_disarmed(source_system=source_system)
             if self.mission_ended:
@@ -831,7 +831,7 @@ class _System(_Core):
                 self.logger.info("Drone disarmed: stop waiting for disarmament")
                 return True
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > start_time + timeout:
                 self.logger.error("Timeout: stop waiting for disarmament")
                 return disarmed
             time.sleep(0.05)
@@ -892,7 +892,7 @@ class _System(_Core):
 
         self.logger.info("Waiting for mode change..")
         # Wait for mode change
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             if self.mission_ended:
                 self.logger.critical("Mission stopped: stop waiting for mode change")
@@ -911,7 +911,7 @@ class _System(_Core):
                     self.logger.info("Mode changed: stop waiting for mode change")
                     return True
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > start_time + timeout:
                 self.logger.error("Timeout: stop waiting for mode change")
                 if math.isnan(self.base_mode(source_system=source_system)) or math.isnan(self.custom_mode(source_system=source_system)):
                     return None
@@ -936,7 +936,7 @@ class _System(_Core):
             return None
 
         self.logger.info("Waiting for GPS 3D fix..")
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             gps_3d_fixed = self.gps_3d_fix(source_system=source_system)
             if self.mission_ended:
@@ -947,7 +947,7 @@ class _System(_Core):
                 self.logger.info("GPS 3D fix achieved: stop waiting for GPS 3D fix")
                 return True
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > start_time + timeout:
                 self.logger.error("Timeout: stop waiting for GPS 3D fix")
                 return gps_3d_fixed
             time.sleep(0.05)
@@ -981,7 +981,7 @@ class _System(_Core):
             return None
 
         self.logger.info("Waiting for proximity..")
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             distance_prox = self.get_distance_with_gps_pos(
                 lat=lat,
@@ -997,7 +997,7 @@ class _System(_Core):
                 self.logger.info("Proximity reached: stop waiting for proximity")
                 return True
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > start_time + timeout:
                 self.logger.error("Timeout: stop waiting for proximity")
                 if math.isnan(distance_prox):
                     return None
@@ -1031,7 +1031,7 @@ class _System(_Core):
             return None
 
         self.logger.info("Waiting for proximity..")
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             distance_prox = self.get_distance_with_local_pos(
                 x=x,
@@ -1046,7 +1046,7 @@ class _System(_Core):
                 self.logger.info("Proximity reached: stop waiting for proximity")
                 return True
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > start_time + timeout:
                 self.logger.error("Timeout: stop waiting for proximity")
                 if math.isnan(distance_prox):
                     return None
@@ -1069,7 +1069,9 @@ class _System(_Core):
         Note:
             All returned values are ``NaN`` if ``mission_ended`` is ``True`` or no ``HOME_POSITION`` is received before ``timeout``.
         """
-        start_time = time.time() - 0.01 # Small 10 ms tolerance
+        mono_start_time = time.monotonic()
+        mono_threshold = mono_start_time - 0.01 # Small 10 ms tolerance
+        wall_threshold = time.time() - 0.01
 
         if timeout == 0: # No result desired
             self.logger.warning("Zero timeout: not waiting for HOME")
@@ -1090,15 +1092,18 @@ class _System(_Core):
                 )
 
             m = self.get_msg(msg_type="HOME_POSITION", source_system=source_system)
-            if m and m._timestamp >= start_time: # Received after search started
-                self.logger.info("HOME received: stop waiting for HOME")
-                return mavtypes.HomePosition(
-                    latitude_home=m.latitude / 1e7,
-                    longitude_home=m.longitude / 1e7,
-                    altitude_home=m.altitude / 1e3
-                )
+            if m is not None:
+                mono_ts = getattr(m, "_mavlincs_monotonic_ts", None)
+                is_fresh = mono_ts >= mono_threshold if mono_ts is not None else getattr(m, "_timestamp", 0) >= wall_threshold
+                if is_fresh: # Received after search started
+                    self.logger.info("HOME received: stop waiting for HOME")
+                    return mavtypes.HomePosition(
+                        latitude_home=m.latitude / 1e7,
+                        longitude_home=m.longitude / 1e7,
+                        altitude_home=m.altitude / 1e3
+                    )
 
-            if timeout is not None and time.time() > start_time + timeout:
+            if timeout is not None and time.monotonic() > mono_start_time + timeout:
                 self.logger.error("Timeout: stop waiting for HOME")
                 return mavtypes.HomePosition(
                     latitude_home=math.nan,

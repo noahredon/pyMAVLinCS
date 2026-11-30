@@ -170,7 +170,7 @@ class _Core:
         self._command_ack_to_hide: set = set()
 
         self._mavlogger: MavLogger = MavLogger(file=mavlogfile, relative_path_to_cwd=relative_path_to_cwd)
-        self._time_boot: float = time.time()
+        self._time_boot: float = time.monotonic()
 
         self._additional_recv_msg_callback: Callable|None = None     
         self._additional_send_callback: Callable|None = None
@@ -197,12 +197,12 @@ class _Core:
     @property
     def time_boot(self) -> int:
         """Time since startup in seconds."""
-        return int(time.time() - self._time_boot)
+        return int(time.monotonic() - self._time_boot)
 
     @property
     def time_boot_ms(self) -> int:
         """Time since startup in milliseconds."""
-        return int((time.time() - self._time_boot) * 1e3)
+        return int((time.monotonic() - self._time_boot) * 1e3)
 
     @property
     def time_usec(self) -> int:
@@ -247,7 +247,13 @@ class _Core:
             return None
         m = self.master.sysid_state[source_system].messages.get(msg_type, None)
         if m is not None and max_age is not None:
-            if time.time() - getattr(m, "_timestamp", 0) > max_age:
+            if max_age <= 0:
+                return None
+            mono_ts = getattr(m, "_mavlincs_monotonic_ts", None)
+            if mono_ts is not None:
+                if time.monotonic() - mono_ts > max_age:
+                    return None
+            elif time.time() - getattr(m, "_timestamp", 0) > max_age:
                 return None
         return m
 
@@ -344,11 +350,11 @@ class _Core:
 
             if timeout_heartbeat != 0:
                 self.logger.info("Waiting for HEARTBEAT%s", f" from ({target_system}:1)" if target_system else "")
-                start_time = time.time()
+                start_time = time.monotonic()
                 while True:
                     timeout_left = None
                     if timeout_heartbeat is not None:
-                        timeout_left = start_time + timeout_heartbeat - time.time()
+                        timeout_left = start_time + timeout_heartbeat - time.monotonic()
                         if timeout_left <= 0:
                             raise TimeoutError("No HEARTBEAT received")
 
@@ -477,18 +483,14 @@ class _Core:
             source_system = [source_system]
         if source_component is not None and not isinstance(source_component, list) and not isinstance(source_component, set):
             source_component = [source_component]
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             if self.mission_ended:
                 return None
             if self.master is None:
                 return None
-            if timeout is not None:
-                now = time.time()
-                if now < start_time:
-                    start_time = now # If an external process rolls back system time, we should not spin forever.
-                if start_time + timeout < time.time():
-                    return None
+            if timeout is not None and start_time + timeout < time.monotonic():
+                return None
             m = self.mavthread.recv_msg()
             if m is None:
                 if blocking:
@@ -643,6 +645,7 @@ class _Core:
 
     def _recv_msg_callback(self, m):
         try:
+            m._mavlincs_monotonic_ts = time.monotonic()
             self._mavlogger.log(m)
             # Analysis
             if m.get_type() == "COMMAND_ACK" and getattr(m, "target_system", self.master.source_system) == self.master.source_system and getattr(m, "target_component", self.master.source_component) == self.master.source_component:

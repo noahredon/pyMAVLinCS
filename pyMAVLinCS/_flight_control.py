@@ -1960,7 +1960,7 @@ class _FlightControl(_System):
             return True
 
         # Wait for correct positioning
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             if self.mission_ended:
                 self.logger.critical("Mission stopped: stopping wait for takeoff completion")
@@ -1996,7 +1996,7 @@ class _FlightControl(_System):
                         )
                         goto_sent = True
 
-            if timeout_takeoff is not None and start_time + timeout_takeoff < time.time():
+            if timeout_takeoff is not None and start_time + timeout_takeoff < time.monotonic():
                 self.logger.critical("Timeout: stopping wait for takeoff completion")
                 return False
 
@@ -2115,7 +2115,7 @@ class _FlightControl(_System):
             return False
 
         self.logger.info("Waiting for landing (mode: %s)..", expected_mode)
-        start_time = time.time()
+        start_time = time.monotonic()
         while True:
             disarmed = self.motors_disarmed(source_system=target_system)
             if self.mission_ended:
@@ -2131,7 +2131,7 @@ class _FlightControl(_System):
                     self.logger.error("Mode changed: stopping wait for landing")
                     return False
 
-            if timeout_land is not None and time.time() > start_time + timeout_land:
+            if timeout_land is not None and time.monotonic() > start_time + timeout_land:
                 self.logger.error("Timeout: stopping wait for landing")
                 return bool(disarmed)
             time.sleep(0.05)

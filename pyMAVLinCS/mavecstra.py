@@ -116,14 +116,22 @@ class MavThread:
         Returns:
             MAVLink_message|None: Next valid message, or ``None`` if the queue is empty.
         """
-        t = time.time()
+        t_mono = time.monotonic()
+        t_wall = None
 
         with self._lock:
             # Traverse from the head (oldest)
             while self._queue:
                 m = self._queue[0]  # oldest
                 # if too old -> remove and continue
-                if t - getattr(m, "_timestamp", 0) > self._last_msg_timeout:
+                mono_ts = getattr(m, "_mavlincs_monotonic_ts", None)
+                if mono_ts is not None:
+                    expired = (t_mono - mono_ts) > self._last_msg_timeout
+                else:
+                    if t_wall is None:
+                        t_wall = time.time()
+                    expired = (t_wall - getattr(m, "_timestamp", 0)) > self._last_msg_timeout
+                if expired:
                     self._queue.popleft()
                     continue
                 # otherwise message is valid: remove and return it
@@ -164,12 +172,12 @@ class MavThread:
 
     def _thread_func(self):
         try:
-            t_last_hb = 0
+            t_last_hb = time.monotonic() - 1.0
             list_msgs = []
 
             while not self._disable_thread.is_set(): # As long as we want to stay connected
                 try:
-                    t = time.time()
+                    t = time.monotonic()
                     if t - t_last_hb >= 1:
                         if self._mavlincs.master.source_component in [
                             mavutil.mavlink.MAV_COMP_ID_ONBOARD_COMPUTER,
@@ -232,12 +240,12 @@ class _PendingText(object):
         self.expected_count = None
         self.severity = None
         self.chunks = {}
-        self.start_time = time.time()
-        self.last_chunk_time = time.time()
+        self.start_time = time.monotonic()
+        self.last_chunk_time = time.monotonic()
 
     def add_chunk(self, m): # m is a statustext message
         self.severity = m.severity
-        self.last_chunk_time = time.time()
+        self.last_chunk_time = time.monotonic()
         if hasattr(m, 'chunk_seq'):
             # mavlink extensions are present.
             chunk_seq = m.chunk_seq
@@ -280,6 +288,7 @@ class StatustextReceiver:
         """Initializes the ``STATUSTEXT`` receiver."""
         self._statustexts_by_sysidcompid: dict[tuple[int, int], dict[int, _PendingText]] = {}
         self._last_statustext: dict = {}
+        self._last_statustext_time: dict[tuple[int, int], float] = {}
     
     def last_statustext_from_sysidcompid(self, key: tuple[int, int]):
         """Returns the last complete ``STATUSTEXT`` received from ``(sysid, compid)``.
@@ -318,9 +327,12 @@ class StatustextReceiver:
             # all chunks received!
             out = pending.accumulated_statustext()
             del self._statustexts_by_sysidcompid[key][mid]
-            if key not in self._last_statustext or out != self._last_statustext[key].text or time.time() > getattr(self._last_statustext[key], "_timestamp", 0) + 2:
+            now = time.monotonic()
+            last_t = self._last_statustext_time.get(key)
+            if key not in self._last_statustext or out != self._last_statustext[key].text or last_t is None or now > last_t + 2:
                 m.text = out
                 self._last_statustext[key] = m
+                self._last_statustext_time[key] = now
                 return m
         return None
 
@@ -351,7 +363,7 @@ class TimesyncHandler:
     
     @property
     def _ts1(self) -> int:
-        return time.time_ns()
+        return time.monotonic_ns()
 
     def set_master(self, master: mavutil.mavfile):
         """Sets the master to use.
@@ -407,7 +419,7 @@ class TimesyncHandler:
         tc1 = m.tc1
         ts1 = m.ts1
         if ts1 in self._all_ts1_sent and tc1 != 0: # Response to one of our TIMESYNC
-            round_trip_ns = max(time.time_ns() - ts1, 0) # Avoid internal clock errors
+            round_trip_ns = max(time.monotonic_ns() - ts1, 0) # Avoid internal clock errors
             latency_ns = round_trip_ns // 2
             key = (m.get_srcSystem(), m.get_srcComponent())
             latency_ms = int(latency_ns // 1e6)
