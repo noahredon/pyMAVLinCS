@@ -23,6 +23,29 @@ def test_guided_full_flight_sequence(drone):
     assert drone.takeoff(altitude=14.0, precision=1.0, timeout_takeoff=25) is True
     assert abs(drone.position_gps().relative_alt - 14.0) < 1.5
 
+    # 2b. Yaw orientation in place on ArduCopter via change_heading() (MAV_CMD_CONDITION_YAW)
+    assert drone.change_heading(90.0, yaw_rate=60.0, timeout_ack=3) is True
+    start_yaw = time.time()
+    reached_90 = False
+    while time.time() - start_yaw < 15.0:
+        hdg = drone.heading()
+        if not math.isnan(hdg) and min(abs(hdg - 90.0), 360.0 - abs(hdg - 90.0)) < 12.0:
+            reached_90 = True
+            break
+        time.sleep(0.2)
+    assert reached_90 is True, f"ArduCopter did not yaw toward 90 deg (heading={drone.heading()})"
+
+    assert drone.change_heading(45.0, yaw_rate=60.0, direction=1, relative=True, timeout_ack=3) is True
+    start_yaw = time.time()
+    reached_135 = False
+    while time.time() - start_yaw < 15.0:
+        hdg = drone.heading()
+        if not math.isnan(hdg) and min(abs(hdg - 135.0), 360.0 - abs(hdg - 135.0)) < 12.0:
+            reached_135 = True
+            break
+        time.sleep(0.2)
+    assert reached_135 is True, f"ArduCopter did not relative-yaw toward 135 deg (heading={drone.heading()})"
+
     # 3. Movement in NED local coordinates (+12m North, +8m East, -14m Down) with change_speed()
     assert drone.change_speed(speed=6.0) is True
     loc_start = drone.position_local()

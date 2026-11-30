@@ -1465,33 +1465,47 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Commands a target heading or course-over-ground in ``GUIDED`` mode using ``MAV_CMD_GUIDED_CHANGE_HEADING``.
+        """Commands a target heading, course-over-ground, or yaw orientation in ``GUIDED`` mode.
 
-        Slews the aircraft smoothly toward the requested heading or ground course at up to ``max_accel`` centripetal
-        acceleration. Pass ``heading_type=mavutil.mavlink.HEADING_TYPE_DEFAULT`` to cancel the guided heading override
-        and return to normal ``GUIDED`` navigation / loitering.
+        Automatically adapts to the vehicle type:
+
+        - **ArduPlane (Fixed-Wing / VTOL) & PX4**: Sends ``MAV_CMD_GUIDED_CHANGE_HEADING`` to slew the aircraft's
+          flight path smoothly toward the requested heading or ground course at up to ``max_accel`` centripetal
+          acceleration. Pass ``heading_type=mavutil.mavlink.HEADING_TYPE_DEFAULT`` to cancel the guided heading
+          override and return to normal ``GUIDED`` navigation / loitering.
+        - **ArduCopter (Multirotors)**: Sends ``MAV_CMD_CONDITION_YAW`` to rotate the vehicle's nose yaw in place
+          (without changing horizontal position), supporting absolute or relative angles, custom angular rate
+          (``yaw_rate``), and rotation direction (``direction``).
 
         Args:
-            heading (float): Target heading / course in degrees, strictly in ``[0.0, 360.0)`` (0 = North, 90 = East). Default: 0.0.
-            heading_type (int): ``HEADING_TYPE``:
+            heading (float): Target heading / yaw angle in degrees (``0`` = North, ``90`` = East):
+
+                - On ArduPlane / PX4: strictly in ``[0.0, 360.0)``.
+                - On ArduCopter: in ``[0.0, 360.0]`` (absolute heading when ``relative=False``, or angular offset when ``relative=True``).
+
+                Default: ``0.0``.
+            heading_type (int): [ArduPlane / PX4] ``HEADING_TYPE``:
 
                 - ``HEADING_TYPE_COURSE_OVER_GROUND``: Track ground course (wind-compensated).
                 - ``HEADING_TYPE_HEADING``: Vehicle magnetic/true nose heading.
                 - ``HEADING_TYPE_DEFAULT``: Cancel guided heading override.
 
-                Default: ``HEADING_TYPE_COURSE_OVER_GROUND``.
-            max_accel (float): Maximum centripetal acceleration in m/s² (turn rate limit; ``>= 0``). ArduPlane clamps values below 0.05 to 0.05 m/s². Default: 0.0.
+                Default: ``HEADING_TYPE_COURSE_OVER_GROUND``. Ignored on ArduCopter.
+            max_accel (float): [ArduPlane / PX4] Maximum centripetal acceleration in m/s² (turn rate limit; ``>= 0``). ArduPlane clamps values below ``0.05`` to ``0.05`` m/s². Default: ``0.0``. Ignored on ArduCopter.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **yaw_rate (float): [ArduCopter] Yaw rotation speed in deg/s (``>= 0``; ``0.0`` uses the autopilot's default yaw slew rate). Default: ``0.0``.
+            **direction (int): [ArduCopter] Turn direction: ``-1`` (counter-clockwise), ``0`` (shortest path for absolute heading, or clockwise for relative offset), ``1`` (clockwise). Default: ``0``.
+            **relative (bool): [ArduCopter] If ``True``, ``heading`` is treated as a relative angular offset from the current yaw; if ``False``, as an absolute heading. Default: ``False``.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: True if the command was accepted by the flight controller, False otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Supported on **ArduPlane** in ``GUIDED`` mode (requires ``AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED``, enabled by default).
-            - Fails (returns False) if the aircraft is not in ``GUIDED`` mode.
+            - On **ArduPlane**, requires ``GUIDED`` mode (and ``AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED``, enabled by default).
+            - On **ArduCopter**, rotates the nose yaw in ``GUIDED`` (or ``AUTO``) mode without altering horizontal position.
         """
-        self.logger.info("Changing target heading to %s deg (type=%s, max_accel=%s)..", heading, heading_type, max_accel)
+        self.logger.info("Changing target heading to %s deg..", heading)
         timeout_ack = kwargs.get('timeout_ack', 2)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to change heading")
@@ -1503,6 +1517,63 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        if target_system is None:
+            target_system = self.master.target_system
+
+        autopilot = self.autopilot_int(source_system=target_system)
+        vehicle_type = self.vehicle_type_int(source_system=target_system)
+        is_arducopter = (
+            autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+            and vehicle_type in self._COPTER_MAV_TYPES
+        )
+
+        # ArduCopter (Multirotors): MAV_CMD_CONDITION_YAW
+        if is_arducopter:
+            yaw_rate = kwargs.get('yaw_rate', 0.0)
+            direction = kwargs.get('direction', 0)
+            relative = kwargs.get('relative', False)
+
+            if not math.isfinite(heading) or heading < 0.0 or heading > 360.0:
+                self.logger.error("Invalid target yaw angle: %s (must be in [0.0, 360.0])", heading)
+                return False
+            if isinstance(yaw_rate, bool) or not isinstance(yaw_rate, (int, float)) or not math.isfinite(yaw_rate) or yaw_rate < 0.0:
+                self.logger.error("Invalid yaw_rate: %s (must be >= 0)", yaw_rate)
+                return False
+            if isinstance(direction, bool) or not isinstance(direction, int) or direction not in (-1, 0, 1):
+                self.logger.error("Invalid yaw direction: %s (must be -1, 0, or 1)", direction)
+                return False
+            if not isinstance(relative, bool):
+                self.logger.error("Invalid relative flag: %s (must be bool)", relative)
+                return False
+
+            self.master.mav.command_long_send(
+                target_system, # target_system
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+                mavutil.mavlink.MAV_CMD_CONDITION_YAW, # command
+                1, # confirmation
+                float(heading), # param1 (target angle in degrees [0, 360])
+                float(yaw_rate), # param2 (angular speed in deg/s, 0 = default)
+                float(direction), # param3 (direction: -1 CCW, 0 shortest, +1 CW)
+                1.0 if relative else 0.0, # param4 (0 = absolute, 1 = relative)
+                0, 0, 0 # param5-7 (unused)
+            )
+            accepted = self.wait_command_ack(
+                command=mavutil.mavlink.MAV_CMD_CONDITION_YAW,
+                source_system=target_system,
+                timeout=timeout_ack
+            )
+            if accepted:
+                self.logger.info("Yaw change accepted (angle=%s deg, relative=%s)", heading, relative)
+            elif accepted is None:
+                if self.mission_ended:
+                    self.logger.critical("Mission ended")
+                else:
+                    self.logger.critical("CONDITION_YAW timed out")
+            else:
+                self.logger.error("CONDITION_YAW failed or denied")
+            return bool(accepted)
+
+        # ArduPlane / PX4 / other: MAV_CMD_GUIDED_CHANGE_HEADING
         valid_types = (
             mavutil.mavlink.HEADING_TYPE_COURSE_OVER_GROUND,
             mavutil.mavlink.HEADING_TYPE_HEADING,
@@ -1517,9 +1588,6 @@ class _FlightControl(_System):
         if not math.isfinite(max_accel) or max_accel < 0.0:
             self.logger.error("Invalid max_accel: %s (must be >= 0)", max_accel)
             return False
-
-        if target_system is None:
-            target_system = self.master.target_system
 
         self.master.mav.command_int_send(
             target_system, # target_system

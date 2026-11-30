@@ -1739,6 +1739,24 @@ def test_loiter_altitude_and_heading_commands_offline():
         assert mav.change_altitude(20.0, rate=1.0, timeout_ack=1.0) is True
         assert recorded[-1][0:2] == ("INT", mavutil.mavlink.MAV_CMD_DO_REPOSITION)
         assert recorded[-1][9] == 20.0
+
+        # 6. change_heading() on ArduCopter -> MAV_CMD_CONDITION_YAW (absolute, relative, and invalid kwargs)
+        assert mav.change_heading(-1.0) is False
+        assert mav.change_heading(361.0) is False
+        assert mav.change_heading(90.0, yaw_rate=-5.0) is False
+        assert mav.change_heading(90.0, yaw_rate=True) is False
+        assert mav.change_heading(90.0, direction=2) is False
+        assert mav.change_heading(90.0, direction=True) is False
+        assert mav.change_heading(90.0, relative=1) is False
+
+        assert mav.change_heading(90.0, timeout_ack=1.0) is True
+        assert recorded[-1] == ("LONG", mavutil.mavlink.MAV_CMD_CONDITION_YAW, 90.0, 0.0, 0.0, 0.0)
+
+        assert mav.change_heading(45.0, yaw_rate=30.0, direction=-1, relative=True, timeout_ack=1.0) is True
+        assert recorded[-1] == ("LONG", mavutil.mavlink.MAV_CMD_CONDITION_YAW, 45.0, 30.0, -1.0, 1.0)
+
+        assert mav.change_heading(360.0, yaw_rate=60.0, direction=1, relative=True, timeout_ack=1.0) is True
+        assert recorded[-1] == ("LONG", mavutil.mavlink.MAV_CMD_CONDITION_YAW, 360.0, 60.0, 1.0, 1.0)
     finally:
         mav.close()
 
