@@ -2400,6 +2400,156 @@ def test_wait_mission_item_reached_offline(tmp_path):
         mav.close()
 
 
+def test_sensor_and_preflight_diagnostics_offline(tmp_path):
+    """Tests gps_info, battery_status, rangefinder, radio_status, rc_channels, sensor_health, and vibration offline."""
+    from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+
+    mav = MAVLinCS(
+        address="udpout:127.0.0.1:14598",
+        timeout_heartbeat=0,
+        mavlogfile=str(tmp_path / "sensor_diag.tlog"),
+        relative_path_to_cwd=False,
+        pos_rate=0,
+    )
+    try:
+        mav.master.target_system = 1
+        ap = mavlink2.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(msg, ts=None):
+            raw = msg.pack(ap)
+            parsed = mav.master.mav.parse_char(raw)
+            assert parsed is not None
+            parsed._timestamp = ts if ts is not None else time.time()
+            mav.master.sysid_state[1].messages[parsed.get_type()] = parsed
+
+        # 1. Defaults when no messages have been received
+        g0 = mav.gps_info()
+        assert math.isnan(g0.fix_type) and g0.fix_type_str == "UNKNOWN" and math.isnan(g0.hdop) and math.isnan(g0.satellites_visible)
+
+        b0 = mav.battery_status()
+        assert math.isnan(b0.voltage) and math.isnan(b0.current) and math.isnan(b0.remaining) and b0.cell_voltages == ()
+
+        r0 = mav.rangefinder()
+        assert math.isnan(r0.distance) and math.isnan(r0.min_distance) and math.isnan(r0.voltage)
+
+        rad0 = mav.radio_status()
+        assert math.isnan(rad0.rssi) and math.isnan(rad0.remrssi) and math.isnan(rad0.rxerrors)
+
+        rc0 = mav.rc_channels()
+        assert math.isnan(rc0.chancount) and rc0.channels == () and math.isnan(rc0.rssi)
+
+        sh0 = mav.sensor_health()
+        assert sh0.gyro is None and sh0.gps is None and sh0.battery is None and math.isnan(sh0.present_flags)
+
+        vib0 = mav.vibration()
+        assert math.isnan(vib0.vibration_x) and math.isnan(vib0.clipping_0)
+
+        # 2. gps_info() with valid values and unknown sentinels
+        inject(ap.gps_raw_int_encode(
+            0, 3, int(48.8 * 1e7), int(2.3 * 1e7), 50000,
+            125, 210, 1450, 9050, 12
+        ))
+        g1 = mav.gps_info()
+        assert g1.fix_type == 3 and g1.fix_type_str == "GPS_FIX_TYPE_3D_FIX"
+        assert g1.satellites_visible == 12
+        assert math.isclose(g1.hdop, 1.25) and math.isclose(g1.vdop, 2.10)
+        assert math.isclose(g1.groundspeed, 14.5) and math.isclose(g1.cog, 90.5)
+
+        inject(ap.gps_raw_int_encode(0, 0, 0, 0, 0, 65535, 65535, 65535, 65535, 255))
+        g2 = mav.gps_info()
+        assert g2.fix_type == 0 and math.isnan(g2.satellites_visible) and math.isnan(g2.hdop) and math.isnan(g2.cog)
+
+        # 3. battery_status(): SYS_STATUS fallback first, then full BATTERY_STATUS
+        present_bits = (
+            mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_GYRO
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_ACCEL
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_MAG
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_BATTERY
+            | mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK
+        )
+        health_bits = present_bits & ~mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_MAG  # mag unhealthy
+        inject(ap.sys_status_encode(
+            present_bits, present_bits, health_bits,
+            500, 16200, 1550, 82, 0, 0, 0, 0, 0, 0
+        ))
+        b_sys = mav.battery_status()
+        assert math.isclose(b_sys.voltage, 16.2)
+        assert math.isclose(b_sys.current, 15.5)
+        assert b_sys.remaining == 82
+        assert b_sys.cell_voltages == () and math.isnan(b_sys.consumed_mah) and math.isnan(b_sys.temperature)
+
+        voltages = [4150, 4140, 4160, 4150] + [65535] * 6
+        inject(ap.battery_status_encode(
+            0, 0, 0, 3250, voltages, 1230, 850, -1, 78,
+            time_remaining=640, charge_state=1, voltages_ext=[0, 0, 0, 0], mode=0, fault_bitmask=0
+        ))
+        b_full = mav.battery_status()
+        assert len(b_full.cell_voltages) == 4
+        assert math.isclose(b_full.cell_voltages[0], 4.15)
+        assert math.isclose(b_full.voltage, 16.6, abs_tol=1e-6)
+        assert math.isclose(b_full.current, 12.3)
+        assert b_full.remaining == 78
+        assert math.isclose(b_full.consumed_mah, 850.0)
+        assert math.isclose(b_full.temperature, 32.5)
+        assert b_full.time_remaining == 640
+
+        # 4. sensor_health() verified against injected SYS_STATUS
+        sh = mav.sensor_health()
+        assert sh.gyro is True and sh.accel is True and sh.mag is False
+        assert sh.baro is True and sh.gps is True and sh.battery is True and sh.prearm_check is True
+        assert sh.airspeed is None and sh.rc_receiver is None
+        assert sh.present_flags == present_bits and sh.health_flags == health_bits
+
+        # 5. rangefinder(): DISTANCE_SENSOR then newer RANGEFINDER
+        t0 = time.time()
+        inject(ap.distance_sensor_encode(
+            1000, 20, 4000, 345, 0, 0,
+            mavutil.mavlink.MAV_SENSOR_ROTATION_PITCH_270, 0,
+            0.0, 0.0, [0.0, 0.0, 0.0, 0.0], 88
+        ), ts=t0)
+        r_ds = mav.rangefinder()
+        assert math.isclose(r_ds.distance, 3.45)
+        assert math.isclose(r_ds.min_distance, 0.20) and math.isclose(r_ds.max_distance, 40.0)
+        assert r_ds.orientation == mavutil.mavlink.MAV_SENSOR_ROTATION_PITCH_270
+        assert r_ds.signal_quality == 88 and math.isnan(r_ds.voltage)
+
+        inject(ap.rangefinder_encode(4.12, 1.85), ts=t0 + 1.0)
+        r_both = mav.rangefinder()
+        assert math.isclose(r_both.distance, 4.12, abs_tol=1e-5)
+        assert math.isclose(r_both.voltage, 1.85, abs_tol=1e-5)
+        assert math.isclose(r_both.max_distance, 40.0)
+
+        # 6. radio_status()
+        inject(ap.radio_status_encode(190, 185, 95, 42, 45, 3, 12))
+        rad = mav.radio_status()
+        assert rad.rssi == 190 and rad.remrssi == 185 and rad.txbuf == 95
+        assert rad.noise == 42 and rad.remnoise == 45 and rad.rxerrors == 3 and rad.fixed == 12
+
+        inject(ap.radio_status_encode(255, 255, 100, 255, 255, 0, 0))
+        rad_unk = mav.radio_status()
+        assert math.isnan(rad_unk.rssi) and math.isnan(rad_unk.remrssi) and math.isnan(rad_unk.noise)
+
+        # 7. rc_channels()
+        chans = [1500, 1500, 1100, 1500, 1800, 1000, 1500, 1500] + [65535] * 10
+        inject(ap.rc_channels_encode(1234, 8, *chans, 210))
+        rc = mav.rc_channels()
+        assert rc.chancount == 8
+        assert rc.channels == (1500, 1500, 1100, 1500, 1800, 1000, 1500, 1500)
+        assert rc.rssi == 210
+
+        # 8. vibration()
+        inject(ap.vibration_encode(1000, 4.5, 5.2, 7.8, 0, 2, 1))
+        vib = mav.vibration()
+        assert math.isclose(vib.vibration_x, 4.5, abs_tol=1e-5)
+        assert math.isclose(vib.vibration_y, 5.2, abs_tol=1e-5)
+        assert math.isclose(vib.vibration_z, 7.8, abs_tol=1e-5)
+        assert (vib.clipping_0, vib.clipping_1, vib.clipping_2) == (0, 2, 1)
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False

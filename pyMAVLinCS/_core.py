@@ -1564,6 +1564,379 @@ class _Core:
             terrain_alt_variance=math.nan,
         )
 
+    def gps_info(self, source_system: int|None = None) -> mavtypes.GpsInfo:
+        """Returns detailed GPS receiver diagnostics from ``GPS_RAW_INT``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.GpsInfo:
+                - fix_type (int|float): ``GPS_FIX_TYPE`` numeric fix status.
+                - fix_type_str (str): ``GPS_FIX_TYPE`` enum name (e.g., ``GPS_FIX_TYPE_3D_FIX``).
+                - satellites_visible (int|float): Number of visible satellites.
+                - hdop (float): Horizontal dilution of position (HDOP).
+                - vdop (float): Vertical dilution of position (VDOP).
+                - groundspeed (float): GPS ground speed in m/s.
+                - cog (float): Course over ground in degrees (``0``-``360``).
+
+        Note:
+            Numeric fields are ``NaN`` (and ``fix_type_str`` is ``UNKNOWN``) if no ``GPS_RAW_INT`` message has been
+            received or if the flight controller reports an unknown sentinel value.
+        """
+        m = self.get_msg(
+            msg_type="GPS_RAW_INT",
+            source_system=source_system
+        )
+        if m is None:
+            return mavtypes.GpsInfo(
+                fix_type=math.nan,
+                fix_type_str="UNKNOWN",
+                satellites_visible=math.nan,
+                hdop=math.nan,
+                vdop=math.nan,
+                groundspeed=math.nan,
+                cog=math.nan,
+            )
+
+        fix_type = int(m.fix_type)
+        gps_fix_enums = mavutil.mavlink.enums.get("GPS_FIX_TYPE", {})
+        fix_type_str = gps_fix_enums[fix_type].name if fix_type in gps_fix_enums else f"UNKNOWN: {fix_type}"
+        satellites = int(m.satellites_visible) if m.satellites_visible != 255 else math.nan
+        hdop = (m.eph / 100.0) if m.eph != 65535 else math.nan
+        vdop = (m.epv / 100.0) if m.epv != 65535 else math.nan
+        groundspeed = (m.vel / 100.0) if m.vel != 65535 else math.nan
+        cog = (m.cog / 100.0) if m.cog != 65535 else math.nan
+
+        return mavtypes.GpsInfo(
+            fix_type=fix_type,
+            fix_type_str=fix_type_str,
+            satellites_visible=satellites,
+            hdop=hdop,
+            vdop=vdop,
+            groundspeed=groundspeed,
+            cog=cog,
+        )
+
+    def battery_status(self, source_system: int|None = None) -> mavtypes.BatteryStatus:
+        """Returns detailed battery telemetry from ``BATTERY_STATUS`` (with ``SYS_STATUS`` fallback).
+
+        Args:
+            source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.BatteryStatus:
+                - voltage (float): Total battery pack voltage in volts (V).
+                - current (float): Battery current draw in amperes (A).
+                - remaining (int|float): Remaining battery capacity in percent (``0``-``100``).
+                - consumed_mah (float): Consumed charge in milliampere-hours (mAh).
+                - temperature (float): Battery temperature in degrees Celsius.
+                - cell_voltages (tuple[float, ...]): Valid per-cell voltages in volts (V), or ``()`` if unavailable.
+                - time_remaining (int|float): Estimated remaining battery time in seconds.
+
+        Note:
+            Unavailable fields default to ``NaN`` (and ``cell_voltages`` to ``()``).
+            Use ``set_msg_rate("BATTERY_STATUS", rate)`` if your flight controller does not stream ``BATTERY_STATUS`` by default.
+        """
+        m_bat = self.get_msg(msg_type="BATTERY_STATUS", source_system=source_system)
+        m_sys = self.get_msg(msg_type="SYS_STATUS", source_system=source_system)
+        if m_bat is None and m_sys is None:
+            return mavtypes.BatteryStatus(
+                voltage=math.nan,
+                current=math.nan,
+                remaining=math.nan,
+                consumed_mah=math.nan,
+                temperature=math.nan,
+                cell_voltages=(),
+                time_remaining=math.nan,
+            )
+
+        cell_voltages: list[float] = []
+        voltage = math.nan
+        current = math.nan
+        remaining: int|float = math.nan
+        consumed_mah = math.nan
+        temperature = math.nan
+        time_remaining: int|float = math.nan
+
+        if m_bat is not None:
+            raw_cells = list(getattr(m_bat, "voltages", ()))
+            for mv in raw_cells:
+                if mv not in (65534, 65535):
+                    cell_voltages.append(mv / 1000.0)
+            for mv in getattr(m_bat, "voltages_ext", ()):
+                if mv not in (0, 65534, 65535):
+                    cell_voltages.append(mv / 1000.0)
+            if cell_voltages:
+                voltage = sum(cell_voltages)
+            if m_bat.current_battery != -1:
+                current = m_bat.current_battery / 100.0
+            if m_bat.battery_remaining != -1:
+                remaining = int(m_bat.battery_remaining)
+            if m_bat.current_consumed != -1:
+                consumed_mah = float(m_bat.current_consumed)
+            if m_bat.temperature != 32767:
+                temperature = m_bat.temperature / 100.0
+            raw_time = getattr(m_bat, "time_remaining", 0)
+            if raw_time > 0:
+                time_remaining = int(raw_time)
+
+        if m_sys is not None:
+            if math.isnan(voltage) and m_sys.voltage_battery != 65535:
+                voltage = m_sys.voltage_battery / 1000.0
+            if math.isnan(current) and m_sys.current_battery != -1:
+                current = m_sys.current_battery / 100.0
+            if math.isnan(remaining) and m_sys.battery_remaining != -1:
+                remaining = int(m_sys.battery_remaining)
+
+        return mavtypes.BatteryStatus(
+            voltage=voltage,
+            current=current,
+            remaining=remaining,
+            consumed_mah=consumed_mah,
+            temperature=temperature,
+            cell_voltages=tuple(cell_voltages),
+            time_remaining=time_remaining,
+        )
+
+    def rangefinder(self, source_system: int|None = None) -> mavtypes.Rangefinder:
+        """Returns rangefinder / distance sensor measurements from ``DISTANCE_SENSOR`` and/or ``RANGEFINDER``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.Rangefinder:
+                - distance (float): Measured distance in meters (AGL or obstacle distance).
+                - min_distance (float): Minimum measurable distance in meters.
+                - max_distance (float): Maximum measurable distance in meters.
+                - orientation (int|float): ``MAV_SENSOR_ORIENTATION`` mounting orientation.
+                - signal_quality (int|float): Signal quality percentage (``1``-``100``).
+                - voltage (float): Analog rangefinder voltage in volts (V) from ``RANGEFINDER``.
+
+        Note:
+            All unavailable fields are ``NaN``. When both ``DISTANCE_SENSOR`` and ``RANGEFINDER`` have been received,
+            ``distance`` uses the most recently received message.
+        """
+        m_ds = self.get_msg(msg_type="DISTANCE_SENSOR", source_system=source_system)
+        m_rf = self.get_msg(msg_type="RANGEFINDER", source_system=source_system)
+        if m_ds is None and m_rf is None:
+            return mavtypes.Rangefinder(
+                distance=math.nan,
+                min_distance=math.nan,
+                max_distance=math.nan,
+                orientation=math.nan,
+                signal_quality=math.nan,
+                voltage=math.nan,
+            )
+
+        distance = math.nan
+        min_distance = math.nan
+        max_distance = math.nan
+        orientation: int|float = math.nan
+        signal_quality: int|float = math.nan
+        voltage = math.nan
+
+        if m_ds is not None:
+            distance = m_ds.current_distance / 100.0
+            min_distance = m_ds.min_distance / 100.0
+            max_distance = m_ds.max_distance / 100.0
+            orientation = int(m_ds.orientation)
+            sq = getattr(m_ds, "signal_quality", 0)
+            if sq > 0:
+                signal_quality = int(sq)
+
+        if m_rf is not None:
+            voltage = float(m_rf.voltage)
+            if m_ds is None or getattr(m_rf, "_timestamp", 0) >= getattr(m_ds, "_timestamp", 0):
+                distance = float(m_rf.distance)
+
+        return mavtypes.Rangefinder(
+            distance=distance,
+            min_distance=min_distance,
+            max_distance=max_distance,
+            orientation=orientation,
+            signal_quality=signal_quality,
+            voltage=voltage,
+        )
+
+    def radio_status(self, source_system: int|None = None) -> mavtypes.RadioStatus:
+        """Returns telemetry radio link diagnostics from ``RADIO_STATUS``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the radio/vehicle. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.RadioStatus:
+                - rssi (int|float): Local (GCS) signal strength indicator.
+                - remrssi (int|float): Remote (vehicle) signal strength indicator.
+                - txbuf (int|float): Remaining free transmit buffer space in percent.
+                - noise (int|float): Local background noise level.
+                - remnoise (int|float): Remote background noise level.
+                - rxerrors (int|float): Receive error count.
+                - fixed (int|float): Count of error-corrected packets.
+
+        Note:
+            All returned values are ``NaN`` if no ``RADIO_STATUS`` message has been received (or for fields reported as ``255`` unknown).
+        """
+        m = self.get_msg(msg_type="RADIO_STATUS", source_system=source_system)
+        if m is None:
+            return mavtypes.RadioStatus(
+                rssi=math.nan,
+                remrssi=math.nan,
+                txbuf=math.nan,
+                noise=math.nan,
+                remnoise=math.nan,
+                rxerrors=math.nan,
+                fixed=math.nan,
+            )
+        return mavtypes.RadioStatus(
+            rssi=int(m.rssi) if m.rssi != 255 else math.nan,
+            remrssi=int(m.remrssi) if m.remrssi != 255 else math.nan,
+            txbuf=int(m.txbuf),
+            noise=int(m.noise) if m.noise != 255 else math.nan,
+            remnoise=int(m.remnoise) if m.remnoise != 255 else math.nan,
+            rxerrors=int(m.rxerrors),
+            fixed=int(m.fixed),
+        )
+
+    def rc_channels(self, source_system: int|None = None) -> mavtypes.RcChannels:
+        """Returns RC receiver channel PWM values and RSSI from ``RC_CHANNELS``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.RcChannels:
+                - chancount (int|float): Total number of active RC channels received.
+                - channels (tuple[int, ...]): Raw PWM values in microseconds for active channels (``chan1_raw``..``chanN_raw``).
+                - rssi (int|float): RC receive signal strength indicator (``0``-``254``).
+
+        Note:
+            Returns ``chancount=NaN``, ``channels=()``, ``rssi=NaN`` if no ``RC_CHANNELS`` message has been received.
+            ``rssi`` is ``NaN`` when reported as ``255`` (unknown).
+        """
+        m = self.get_msg(msg_type="RC_CHANNELS", source_system=source_system)
+        if m is None:
+            return mavtypes.RcChannels(
+                chancount=math.nan,
+                channels=(),
+                rssi=math.nan,
+            )
+        chancount = int(m.chancount)
+        n_active = max(0, min(chancount, 18))
+        channels = tuple(int(getattr(m, f"chan{i}_raw")) for i in range(1, n_active + 1))
+        rssi = int(m.rssi) if m.rssi != 255 else math.nan
+        return mavtypes.RcChannels(
+            chancount=chancount,
+            channels=channels,
+            rssi=rssi,
+        )
+
+    def sensor_health(self, source_system: int|None = None) -> mavtypes.SensorHealth:
+        """Returns a pre-flight onboard sensor health diagnostic snapshot from ``SYS_STATUS``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.SensorHealth:
+                - gyro (bool|None): 3D gyroscope health.
+                - accel (bool|None): 3D accelerometer health.
+                - mag (bool|None): 3D magnetometer health.
+                - baro (bool|None): Barometer (absolute pressure) health.
+                - airspeed (bool|None): Airspeed (differential pressure) sensor health.
+                - gps (bool|None): GPS receiver health.
+                - rc_receiver (bool|None): RC receiver health.
+                - battery (bool|None): Battery monitor health.
+                - prearm_check (bool|None): Overall pre-arm check status.
+                - present_flags (int|float): Raw ``onboard_control_sensors_present`` bitmask.
+                - enabled_flags (int|float): Raw ``onboard_control_sensors_enabled`` bitmask.
+                - health_flags (int|float): Raw ``onboard_control_sensors_health`` bitmask.
+
+        Note:
+            - Each boolean field is ``True`` if the sensor is present and healthy, ``False`` if present and unhealthy,
+              or ``None`` if not present on the vehicle (or if no ``SYS_STATUS`` message has been received).
+        """
+        m = self.get_msg(msg_type="SYS_STATUS", source_system=source_system)
+        if m is None:
+            return mavtypes.SensorHealth(
+                gyro=None,
+                accel=None,
+                mag=None,
+                baro=None,
+                airspeed=None,
+                gps=None,
+                rc_receiver=None,
+                battery=None,
+                prearm_check=None,
+                present_flags=math.nan,
+                enabled_flags=math.nan,
+                health_flags=math.nan,
+            )
+
+        present = int(m.onboard_control_sensors_present)
+        enabled = int(m.onboard_control_sensors_enabled)
+        health = int(m.onboard_control_sensors_health)
+
+        def _check(bit: int) -> bool|None:
+            if not (present & bit):
+                return None
+            return bool(health & bit)
+
+        return mavtypes.SensorHealth(
+            gyro=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_GYRO),
+            accel=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_ACCEL),
+            mag=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_MAG),
+            baro=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE),
+            airspeed=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE),
+            gps=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS),
+            rc_receiver=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_RC_RECEIVER),
+            battery=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_BATTERY),
+            prearm_check=_check(mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK),
+            present_flags=present,
+            enabled_flags=enabled,
+            health_flags=health,
+        )
+
+    def vibration(self, source_system: int|None = None) -> mavtypes.Vibration:
+        """Returns IMU vibration levels and accelerometer clipping counts from ``VIBRATION``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+
+        Returns:
+            mavtypes.Vibration:
+                - vibration_x (float): X-axis vibration level in m/s².
+                - vibration_y (float): Y-axis vibration level in m/s².
+                - vibration_z (float): Z-axis vibration level in m/s².
+                - clipping_0 (int|float): First accelerometer clipping count.
+                - clipping_1 (int|float): Second accelerometer clipping count.
+                - clipping_2 (int|float): Third accelerometer clipping count.
+
+        Note:
+            All returned values are ``NaN`` if no ``VIBRATION`` message has been received.
+            Use ``set_msg_rate("VIBRATION", rate)`` if your flight controller does not stream it by default.
+        """
+        m = self.get_msg(msg_type="VIBRATION", source_system=source_system)
+        if m is None:
+            return mavtypes.Vibration(
+                vibration_x=math.nan,
+                vibration_y=math.nan,
+                vibration_z=math.nan,
+                clipping_0=math.nan,
+                clipping_1=math.nan,
+                clipping_2=math.nan,
+            )
+        return mavtypes.Vibration(
+            vibration_x=float(m.vibration_x),
+            vibration_y=float(m.vibration_y),
+            vibration_z=float(m.vibration_z),
+            clipping_0=int(m.clipping_0),
+            clipping_1=int(m.clipping_1),
+            clipping_2=int(m.clipping_2),
+        )
+
     def servo_pwm(self, servo_channel: int, source_system: int|None = None) -> float:
         """Returns the current PWM output of a servo channel from ``SERVO_OUTPUT_RAW``.
 

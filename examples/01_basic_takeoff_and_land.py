@@ -22,12 +22,16 @@ def main():
                 print("Failed to acquire 3D GPS fix.")
                 return
 
-            # 2. Display basic telemetry
+            # 2. Display basic telemetry and pre-flight sensor diagnostics
             print(f"Autopilot : {drone.autopilot_str()} (ID: {drone.autopilot_int()})")
-            print(f"3D GPS Fix: {drone.gps_3d_fix()}")
+            print(f"3D GPS Fix: {drone.gps_3d_fix()} | Details: {drone.gps_info()}")
             print(f"Mode      : {drone.mode()}")
             print(f"Armed     : {drone.motors_armed()} (Disarmed: {drone.motors_disarmed()})")
-            print(f"Battery   : {drone.battery_percentage()}% ({drone.battery_voltage()} V)")
+            print(f"Battery   : {drone.battery_percentage()}% ({drone.battery_voltage()} V) | Status: {drone.battery_status()}")
+            print(f"Health    : {drone.sensor_health()}")
+            print(f"Vibration : {drone.vibration()}")
+            print(f"Rangefind.: {drone.rangefinder()}")
+            print(f"RC / Radio: {drone.rc_channels()} | {drone.radio_status()}")
             print(f"GPS Pos   : {drone.position_gps()}")
             print(f"Local Pos : {drone.position_local()}")
             print(f"Attitude  : {drone.angles()}")

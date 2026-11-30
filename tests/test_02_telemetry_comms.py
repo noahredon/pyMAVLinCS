@@ -79,6 +79,29 @@ def test_telemetry_getters(drone):
     assert drone.battery_voltage() > 0.0
     assert not math.isnan(drone.battery_percentage())
 
+    # Pre-flight sensor & diagnostic getters
+    gps_inf = drone.gps_info()
+    assert gps_inf.fix_type >= 3 and gps_inf.satellites_visible > 0 and not math.isnan(gps_inf.hdop)
+
+    bat = drone.battery_status()
+    assert bat.voltage > 0.0 and not math.isnan(bat.remaining)
+
+    sh = drone.sensor_health()
+    assert sh.gyro is True and sh.accel is True and sh.baro is True and sh.gps is True
+    assert not math.isnan(sh.present_flags) and not math.isnan(sh.health_flags)
+
+    vib = drone.vibration()
+    assert not math.isnan(vib.vibration_x) and not math.isnan(vib.vibration_y) and not math.isnan(vib.vibration_z)
+
+    rc = drone.rc_channels()
+    assert not math.isnan(rc.chancount) and len(rc.channels) > 0
+
+    # Rangefinder & radio_status (no hardware radio/sonar in default SITL -> structured NaN tuple)
+    rf = drone.rangefinder()
+    assert hasattr(rf, "distance") and hasattr(rf, "voltage")
+    rad = drone.radio_status()
+    assert hasattr(rad, "rssi") and hasattr(rad, "remrssi") and hasattr(rad, "rxerrors")
+
     gimbal = drone.gimbal_angles()
     assert hasattr(gimbal, "roll") and hasattr(gimbal, "pitch") and hasattr(gimbal, "yaw")
 
