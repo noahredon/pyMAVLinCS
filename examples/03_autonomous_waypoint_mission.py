@@ -90,13 +90,21 @@ def main():
             print("Failed to start mission.")
             return
 
-        # 3. Monitor mission progress
+        # 3. Monitor mission progress (demonstrating pause_mission() / resume_mission() once at Waypoint #2)
         last_seq = -1
+        did_pause_demo = False
         while not drone.is_waypoint_mission_completed():
             seq = drone.current_waypoint_seq()
             if seq != last_seq:
                 print(f" -> Flying to Waypoint #{seq}")
                 last_seq = seq
+                if seq == 2 and not did_pause_demo:
+                    did_pause_demo = True
+                    print("Pausing mission for 3 seconds...")
+                    if drone.pause_mission():
+                        time.sleep(3.0)
+                        print("Resuming mission...")
+                        drone.resume_mission()
             time.sleep(0.5)
 
         print("Mission completed! Waiting for disarm...")

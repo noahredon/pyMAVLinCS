@@ -280,6 +280,13 @@ def test_plane_auto_takeoff_mission_and_guided_flight(plane_drone):
         mavutil.mavlink.MAV_LANDED_STATE_TAKEOFF,
     )
 
+    # Verify pause_mission() (switches to LOITER) and resume_mission() (returns to AUTO) in flight
+    assert plane_drone.pause_mission(timeout_ack=3, timeout_set_mode=5) is True
+    assert plane_drone.mode() == "LOITER"
+    time.sleep(1.0)
+    assert plane_drone.resume_mission(timeout_ack=3, timeout_set_mode=5) is True
+    assert plane_drone.mode() == "AUTO"
+
     # Wait for ArduPlane to reach proximity of wp1 (fixed-wing acceptance radius ~90m)
     assert plane_drone.wait_proximity_with_gps_pos(
         lat=wp1.latitude,

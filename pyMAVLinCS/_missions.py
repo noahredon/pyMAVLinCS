@@ -1290,6 +1290,229 @@ class _Missions(_FlightControl):
             self.logger.error("Mission start failed")
         return bool(ack)
 
+    def pause_mission(self,
+            force: bool = False,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
+        """Pauses the currently running autonomous mission and holds the vehicle's position.
+
+        Automatically adapts to the target autopilot and vehicle type:
+
+        - **ArduCopter (Multirotors)**: Sends ``MAV_CMD_DO_PAUSE_CONTINUE`` to pause smoothly along
+          the active ``AUTO`` waypoint leg without leaving ``AUTO`` mode. If refused by the flight controller (e.g.,
+          outside a waypoint leg) and ``force=True``, falls back to ``BRAKE`` mode to hold position immediately.
+        - **ArduPlane (Fixed-Wing / VTOL)**: Switches to ``LOITER`` mode (or ``QLOITER`` when a VTOL / QuadPlane is
+          currently hovering in ``MAV_VTOL_STATE_MC``), since ArduPlane does not implement ``MAV_CMD_DO_PAUSE_CONTINUE``.
+        - **PX4**: Switches to ``LOITER`` (``AUTO.LOITER`` / Hold) mode, since PX4 ``Commander``/``Navigator`` do not
+          implement ``MAV_CMD_DO_PAUSE_CONTINUE``.
+
+        Args:
+            force (bool): On ArduCopter, if ``True`` and ``MAV_CMD_DO_PAUSE_CONTINUE`` is refused by the flight
+                controller, forces a pause by switching to ``BRAKE`` mode. If ``False``, returns ``False`` without
+                changing flight mode. Default: ``False``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
+            **timeout_set_mode (float|None): Mode change wait timeout in seconds when pausing via a flight-mode switch. Default: ``4``.
+
+        Returns:
+            bool: ``True`` if the pause command or hold-mode switch was accepted, ``False`` otherwise.
+
+        Note:
+            - Call ``resume_mission()`` to continue the mission from the active waypoint.
+            - Tested on ArduPilot SITL (ArduCopter and ArduPlane); PX4 behavior has only been verified with offline
+              unit tests and still needs real PX4 SITL / hardware testing.
+        """
+        self.logger.info("Pausing mission..")
+        timeout_ack = kwargs.get('timeout_ack', 2)
+        timeout_set_mode = kwargs.get('timeout_set_mode', 4)
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Unable to pause mission")
+            return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Unable to pause mission")
+            return False
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return False
+
+        if target_system is None:
+            target_system = self.master.target_system
+
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system=target_system)
+
+        # ArduPlane (Fixed-Wing & QuadPlane) does not implement MAV_CMD_DO_PAUSE_CONTINUE:
+        # pause directly by switching to QLOITER (when VTOL in MC hover) or LOITER (fixed-wing).
+        if is_ardupilot and (is_fixed_wing or is_vtol):
+            vtol_st = self.vtol_state(source_system=target_system) if is_vtol else math.nan
+            hold_mode = "QLOITER" if (is_vtol and vtol_st == mavutil.mavlink.MAV_VTOL_STATE_MC) else "LOITER"
+            self.logger.info("Pausing ArduPlane mission via %s mode..", hold_mode)
+            return self.set_mode(
+                mode=hold_mode,
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                timeout_set_mode=timeout_set_mode,
+            )
+
+        # PX4 Commander/Navigator do not implement MAV_CMD_DO_PAUSE_CONTINUE:
+        # pause directly by switching to AUTO.LOITER (Hold) mode.
+        if is_px4:
+            self.logger.info("Pausing PX4 mission via LOITER (Hold) mode..")
+            return self.set_mode(
+                mode="LOITER",
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                timeout_set_mode=timeout_set_mode,
+            )
+
+        # Primary MAVLink command: MAV_CMD_DO_PAUSE_CONTINUE with param1=0 (pause)
+        self.master.mav.command_long_send(
+            target_system, # target_system
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+            mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE, # command
+            1, # confirmation
+            0, # param1 (0 = pause / hold)
+            0,0,0,0,0,0 # param2-7 (unused)
+        )
+        accepted = self.wait_command_ack(
+            command=mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE,
+            source_system=target_system,
+            timeout=timeout_ack
+        )
+        if accepted:
+            self.logger.info("Mission paused")
+            return True
+        if accepted is None: # Mission end or timeout
+            if self.mission_ended:
+                self.logger.critical("Mission ended")
+            else:
+                self.logger.critical("Pause mission timed out")
+            return False
+
+        # Command was refused: optional BRAKE fallback on ArduCopter when force=True
+        if is_ardupilot:
+            if force:
+                self.logger.warning("DO_PAUSE_CONTINUE refused on ArduCopter; forcing pause via BRAKE mode")
+                return self.set_mode(
+                    mode="BRAKE",
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                    timeout_set_mode=timeout_set_mode,
+                )
+            self.logger.error("Pause mission refused on ArduCopter (pass force=True to fall back to BRAKE mode)")
+            return False
+
+        self.logger.error("Pause mission failed or refused")
+        return False
+
+    def resume_mission(self,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
+        """Resumes a previously paused autonomous mission from the current active waypoint.
+
+        Automatically adapts to the target autopilot and current flight mode:
+
+        - **ArduCopter**: If currently in ``AUTO`` mode, sends ``MAV_CMD_DO_PAUSE_CONTINUE`` to
+          resume along the paused waypoint leg. Otherwise (e.g., paused in ``BRAKE``, ``LOITER``, or ``GUIDED``),
+          switches back to ``AUTO`` mode.
+        - **ArduPlane (Fixed-Wing / VTOL)**: Switches back to ``AUTO`` mode, resuming from the active waypoint
+          (requires ``MIS_AUTORESET = 0``, the ArduPlane default).
+        - **PX4**: Switches back to ``MISSION`` (``AUTO.MISSION``) mode.
+
+        Args:
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
+            **timeout_set_mode (float|None): Mode change wait timeout in seconds when switching back to ``AUTO`` / ``MISSION``. Default: ``4``.
+
+        Returns:
+            bool: ``True`` if the resume command or mode switch was accepted, ``False`` otherwise.
+
+        Note:
+            - On ArduPilot, resuming via ``AUTO`` mode continues from the active waypoint as long as ``MIS_RESTART``
+              (ArduCopter) or ``MIS_AUTORESET`` (ArduPlane) is ``0`` (default).
+            - Tested on ArduPilot SITL (ArduCopter and ArduPlane); PX4 behavior has only been verified with offline
+              unit tests and still needs real PX4 SITL / hardware testing.
+        """
+        self.logger.info("Resuming mission..")
+        timeout_ack = kwargs.get('timeout_ack', 2)
+        timeout_set_mode = kwargs.get('timeout_set_mode', 4)
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Unable to resume mission")
+            return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Unable to resume mission")
+            return False
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return False
+
+        if target_system is None:
+            target_system = self.master.target_system
+
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system=target_system)
+        current_mode = self.mode(source_system=target_system)
+
+        # ArduPlane (Fixed-Wing & QuadPlane): always resume by entering AUTO mode
+        if is_ardupilot and (is_fixed_wing or is_vtol):
+            return self.set_mode(
+                mode="AUTO",
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                timeout_set_mode=timeout_set_mode,
+            )
+
+        # ArduCopter paused via a mode switch (e.g., BRAKE / LOITER / GUIDED): switch back to AUTO
+        if is_ardupilot and current_mode != "AUTO":
+            return self.set_mode(
+                mode="AUTO",
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                timeout_set_mode=timeout_set_mode,
+            )
+
+        # PX4: always resume by entering AUTO.MISSION mode
+        if is_px4:
+            return self.set_mode(
+                mode="MISSION",
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                timeout_set_mode=timeout_set_mode,
+            )
+
+        # Primary MAVLink command: MAV_CMD_DO_PAUSE_CONTINUE with param1=1 (continue / resume)
+        self.master.mav.command_long_send(
+            target_system, # target_system
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+            mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE, # command
+            1, # confirmation
+            1, # param1 (1 = continue / resume)
+            0,0,0,0,0,0 # param2-7 (unused)
+        )
+        accepted = self.wait_command_ack(
+            command=mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE,
+            source_system=target_system,
+            timeout=timeout_ack
+        )
+        if accepted:
+            self.logger.info("Mission resumed")
+            return True
+        if accepted is None: # Mission end or timeout
+            if self.mission_ended:
+                self.logger.critical("Mission ended")
+            else:
+                self.logger.critical("Resume mission timed out")
+            return False
+
+        self.logger.error("Resume mission failed or refused")
+        return False
+
     def set_current_waypoint(self,
             seq: int,
             reset: bool = False,

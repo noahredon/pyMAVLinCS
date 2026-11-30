@@ -2153,6 +2153,172 @@ def test_mission_file_import_export_offline(tmp_path):
         mav.close()
 
 
+def test_pause_and_resume_mission_offline(tmp_path):
+    """Tests pause_mission() and resume_mission() across ArduCopter, ArduPlane/VTOL, and PX4."""
+    from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+
+    mav = MAVLinCS(
+        address="udpout:127.0.0.1:14596",
+        timeout_heartbeat=0,
+        mavlogfile=str(tmp_path / "pause_resume.tlog"),
+        relative_path_to_cwd=False,
+        pos_rate=0,
+    )
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavlink2.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(msg):
+            raw = msg.pack(ap_mav)
+            parsed = mav.master.mav.parse_char(raw)
+            if parsed is not None:
+                parsed._timestamp = time.time()
+                mav.master.sysid_state[1].messages[parsed.get_type()] = parsed
+                with mav.mavthread._lock:
+                    mav.mavthread._queue.append(parsed)
+                    mav.mavthread._msg_received.set()
+
+        def set_vehicle(mav_type, autopilot, custom_mode=0, base_mode=mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED, vtol_state=None):
+            inject(ap_mav.heartbeat_encode(
+                mav_type,
+                autopilot,
+                base_mode,
+                custom_mode,
+                mavutil.mavlink.MAV_STATE_ACTIVE,
+            ))
+            if vtol_state is not None:
+                inject(ap_mav.extended_sys_state_encode(
+                    vtol_state,
+                    mavutil.mavlink.MAV_LANDED_STATE_IN_AIR,
+                ))
+
+        recorded = []
+        pause_ack = [mavutil.mavlink.MAV_RESULT_ACCEPTED]
+        vehicle_cfg = {"mav_type": mavutil.mavlink.MAV_TYPE_QUADROTOR, "autopilot": mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA}
+
+        def on_send(m):
+            if m.get_type() != "COMMAND_LONG":
+                return
+            recorded.append((m.command, m.param1, m.param2, m.param3))
+            if m.command == mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE:
+                if pause_ack[0] is not None:
+                    inject(ap_mav.command_ack_encode(
+                        m.command, pause_ack[0], 0, 0,
+                        mav.master.source_system, mav.master.source_component,
+                    ))
+            elif m.command == mavutil.mavlink.MAV_CMD_DO_SET_MODE:
+                inject(ap_mav.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+                # Update simulated HEARTBEAT to the newly requested mode
+                if vehicle_cfg["autopilot"] == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+                    px4_custom = (int(m.param2) << 16) | (int(m.param3) << 24)
+                    set_vehicle(vehicle_cfg["mav_type"], vehicle_cfg["autopilot"], custom_mode=px4_custom, base_mode=int(m.param1))
+                else:
+                    set_vehicle(vehicle_cfg["mav_type"], vehicle_cfg["autopilot"], custom_mode=int(m.param2))
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. ArduCopter in AUTO: native MAV_CMD_DO_PAUSE_CONTINUE pause (param1=0) and resume (param1=1)
+        copter_modes = mavutil.mode_mapping_byname(mavutil.mavlink.MAV_TYPE_QUADROTOR)
+        vehicle_cfg.update(mav_type=mavutil.mavlink.MAV_TYPE_QUADROTOR, autopilot=mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        set_vehicle(mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, custom_mode=copter_modes["AUTO"])
+
+        assert mav.pause_mission(timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE, 0.0, 0.0, 0.0)
+        assert mav.resume_mission(timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE, 1.0, 0.0, 0.0)
+
+        # 2. ArduCopter refused DO_PAUSE_CONTINUE: returns False when force=False, falls back to BRAKE when force=True
+        recorded.clear()
+        pause_ack[0] = mavutil.mavlink.MAV_RESULT_FAILED
+        assert mav.pause_mission(force=False, timeout_ack=1.0, timeout_set_mode=1.0) is False
+        assert len(recorded) == 1 and recorded[0][0] == mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE
+        assert mav.mode() == "AUTO"
+
+        recorded.clear()
+        assert mav.pause_mission(force=True, timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert recorded[0][0] == mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE
+        assert recorded[1][0] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert int(recorded[1][2]) == copter_modes["BRAKE"]
+        assert mav.mode() == "BRAKE"
+
+        assert mav.resume_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert recorded[-1][0] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert int(recorded[-1][2]) == copter_modes["AUTO"]
+        assert mav.mode() == "AUTO"
+
+        # 3. ArduCopter timeout (timeout_ack=0) must NOT fall back to BRAKE even with force=True
+        recorded.clear()
+        pause_ack[0] = None
+        assert mav.pause_mission(force=True, timeout_ack=0) is False
+        assert len(recorded) == 1 and recorded[0][0] == mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE
+        assert mav.mode() == "AUTO"
+
+        # 4. ArduPlane Fixed-Wing: pauses directly via LOITER and resumes via AUTO (no DO_PAUSE_CONTINUE sent)
+        plane_modes = mavutil.mode_mapping_byname(mavutil.mavlink.MAV_TYPE_FIXED_WING)
+        vehicle_cfg.update(mav_type=mavutil.mavlink.MAV_TYPE_FIXED_WING, autopilot=mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        set_vehicle(mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, custom_mode=plane_modes["AUTO"], vtol_state=mavutil.mavlink.MAV_VTOL_STATE_UNDEFINED)
+        recorded.clear()
+
+        assert mav.pause_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert len(recorded) == 1 and recorded[0][0] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert int(recorded[0][2]) == plane_modes["LOITER"]
+        assert mav.mode() == "LOITER"
+
+        assert mav.resume_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert recorded[-1][0] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert int(recorded[-1][2]) == plane_modes["AUTO"]
+        assert mav.mode() == "AUTO"
+
+        # 5. ArduPlane QuadPlane/VTOL: QLOITER when hovering in MC, LOITER when flying in FW, AUTO on resume
+        vehicle_cfg.update(mav_type=mavutil.mavlink.MAV_TYPE_VTOL_QUADROTOR, autopilot=mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        set_vehicle(mavutil.mavlink.MAV_TYPE_VTOL_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, custom_mode=plane_modes["AUTO"], vtol_state=mavutil.mavlink.MAV_VTOL_STATE_MC)
+        assert mav.pause_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert mav.mode() == "QLOITER"
+        assert mav.resume_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert mav.mode() == "AUTO"
+
+        set_vehicle(mavutil.mavlink.MAV_TYPE_VTOL_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, custom_mode=plane_modes["AUTO"], vtol_state=mavutil.mavlink.MAV_VTOL_STATE_FW)
+        assert mav.pause_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert mav.mode() == "LOITER"
+        assert mav.resume_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert mav.mode() == "AUTO"
+
+        # 6. PX4: switches directly to LOITER (Hold) on pause and MISSION on resume (no DO_PAUSE_CONTINUE sent)
+        px4_mission = mavutil.px4_map["MISSION"]
+        px4_loiter = mavutil.px4_map["LOITER"]
+        vehicle_cfg.update(mav_type=mavutil.mavlink.MAV_TYPE_QUADROTOR, autopilot=mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        set_vehicle(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR,
+            mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            custom_mode=(px4_mission[1] << 16) | (px4_mission[2] << 24),
+            base_mode=px4_mission[0],
+        )
+        recorded.clear()
+        assert mav.pause_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert len(recorded) == 1 and recorded[0][0] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert (int(recorded[0][2]), int(recorded[0][3])) == (px4_loiter[1], px4_loiter[2])
+        assert mav.mode() == "LOITER"
+
+        assert mav.resume_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert recorded[-1][0] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert (int(recorded[-1][2]), int(recorded[-1][3])) == (px4_mission[1], px4_mission[2])
+        assert mav.mode() == "MISSION"
+
+        # 7. Safety guards
+        mav.allow_actions = False
+        assert mav.pause_mission() is False
+        assert mav.resume_mission() is False
+        mav.allow_actions = True
+        mav.mission_ended = True
+        assert mav.pause_mission() is False
+        assert mav.resume_mission() is False
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False
@@ -2222,6 +2388,8 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.upload_geofence([(mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT, 48.0, 2.0, 0.0)]) is False
     assert drone.upload_mission_file("nonexistent.plan") is False
     assert drone.start_mission() is False
+    assert drone.pause_mission() is False
+    assert drone.resume_mission() is False
     assert drone.set_current_waypoint(1) is False
     assert drone.reboot() is False
     assert drone.do_follow(target_system=2) is None
@@ -2240,6 +2408,8 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.do_land_start() is False
     assert drone.do_go_around() is False
     assert drone.do_return_path_start() is False
+    assert drone.pause_mission() is False
+    assert drone.resume_mission() is False
     assert drone.set_current_waypoint(1) is False
     assert drone.loiter_here() is False
     assert drone.change_altitude(20.0) is False

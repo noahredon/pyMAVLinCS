@@ -48,6 +48,17 @@ def test_mission_started_in_air(drone):
     assert drone.takeoff(altitude=10.0, timeout_takeoff=30) is True
 
     assert drone.start_mission(timeout=5) is True
+    assert drone.wait_mode_changed("AUTO", timeout=5) is True
+
+    # Pause mid-leg on ArduCopter natively via MAV_CMD_DO_PAUSE_CONTINUE (stays in AUTO), then resume
+    time.sleep(1.0)
+    assert drone.pause_mission(force=False, timeout_ack=3, timeout_set_mode=4) is True
+    assert drone.mode() == "AUTO"
+    time.sleep(1.5)
+    assert drone.is_waypoint_mission_completed() is False
+    assert drone.resume_mission(timeout_ack=3, timeout_set_mode=4) is True
+    assert drone.mode() == "AUTO"
+
     assert _wait_mission_completion(drone, timeout=90) is True
 
     assert drone.land(timeout_land=60) is True
