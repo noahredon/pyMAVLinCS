@@ -172,7 +172,7 @@ def test_timesync_and_msg_rate(drone):
     assert not math.isnan(latency) and latency >= 0
 
 
-def test_callbacks_mcc_and_statustext(drone):
+def test_callbacks_mcc_and_statustext(drone, tmp_path):
     received_mcc = []
     received_statustexts = []
     sent_types = []
@@ -207,6 +207,23 @@ def test_callbacks_mcc_and_statustext(drone):
     assert math.isclose(drone.get_parameter("PILOT_THR_FILT", use_cache=True), 1.0, abs_tol=1e-3)
     assert drone.write_parameter("PILOT_THR_FILT", 0.0) is True
     assert drone.request_all_parameters() is True
+
+    # Download complete parameter table on SITL, export to .param, and apply a small profile
+    all_params = drone.get_all_parameters(timeout=30.0)
+    assert all_params is not None and len(all_params) > 200
+    assert "PILOT_THR_FILT" in all_params
+
+    backup_path = tmp_path / "sitl_backup.param"
+    assert drone.export_parameters(backup_path, parameters=all_params) is True
+    parsed_backup = drone.load_parameters(backup_path, apply=False)
+    assert parsed_backup is not None and len(parsed_backup) == len(all_params)
+
+    profile_path = tmp_path / "profile.param"
+    profile_path.write_text("# SITL test profile\nPILOT_THR_FILT,1.5\n", encoding="utf-8")
+    applied = drone.load_parameters(profile_path, apply=True, timeout_ack=2.0)
+    assert applied is not None and math.isclose(applied["PILOT_THR_FILT"], 1.5, abs_tol=1e-3)
+    assert math.isclose(drone.get_parameter("PILOT_THR_FILT"), 1.5, abs_tol=1e-3)
+    assert drone.write_parameter("PILOT_THR_FILT", 0.0) is True
 
     time.sleep(0.5)
     assert "NAMED_VALUE_INT" in sent_types

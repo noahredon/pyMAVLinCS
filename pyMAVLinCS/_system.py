@@ -2,9 +2,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import os
 import time
 import math
 import unicodedata
+from pathlib import Path
 from pymavlink import mavutil
 
 from pyMAVLinCS import mavtypes
@@ -197,6 +199,338 @@ class _System(_Core):
         )
         self.logger.info("All parameters requested")
         return True
+
+    def get_all_parameters(self,
+            timeout: float|None = 15.0,
+            target_system: int|None = None,
+            **kwargs
+        ) -> dict[str, float]|None:
+        """Downloads and returns the complete parameter table from the flight controller.
+
+        Args:
+            timeout (float|None): Overall download timeout in seconds. ``0`` skips waiting (returns cached complete
+                table if ``use_cache=True``, else ``None``). ``None`` means no overall timeout. Default: ``15.0``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **use_cache (bool): If ``True`` and a complete table is already cached for ``target_system``, returns it
+                immediately without re-downloading. Default: ``False``.
+            **retry_timeout (float): Inactivity timeout in seconds before re-requesting the list or missing parameter
+                indices. Default: ``1.0``.
+            **max_retries (int): Maximum consecutive inactivity retries before aborting. Default: ``3``.
+
+        Returns:
+            dict[str, float]|None: Dictionary mapping parameter names to float values (sorted alphabetically), or
+            ``None`` if aborted, timed out, or failed.
+        """
+        self.logger.info("Downloading full parameter table..")
+        use_cache = bool(kwargs.get('use_cache', False))
+        retry_timeout = float(kwargs.get('retry_timeout', 1.0))
+        max_retries = int(kwargs.get('max_retries', 3))
+
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Unable to download parameters")
+            return None
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return None
+
+        if target_system is None:
+            target_system = self.master.target_system
+
+        param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        pstate = self.master.param_state.get(param_key)
+        last_pv = self.get_msg(msg_type="PARAM_VALUE", source_system=target_system)
+        if (
+            use_cache
+            and pstate is not None
+            and last_pv is not None
+            and getattr(last_pv, "param_count", 0) > 0
+            and len(pstate.params) >= int(last_pv.param_count)
+        ):
+            return {name: float(val) for name, val in sorted(pstate.params.items())}
+
+        if timeout == 0:
+            self.logger.warning("Zero timeout: not waiting for parameter table")
+            return None
+
+        # Track received indices via a temporary pymavlink message_hook while
+        # pymavlink itself stores parameter values in self.master.param_state.
+        state = {"count": 0, "indices": set()}
+
+        def _param_hook(_mavfile, msg):
+            if (
+                msg.get_type() == "PARAM_VALUE"
+                and msg.get_srcSystem() == target_system
+                and msg.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+            ):
+                pcount = int(msg.param_count)
+                pidx = int(msg.param_index)
+                if pcount > 0:
+                    state["count"] = pcount
+                if 0 <= pidx < 65535:
+                    state["indices"].add(pidx)
+
+        if pstate is not None:
+            pstate.params.clear()
+
+        self.master.message_hooks = [*self.master.message_hooks, _param_hook]
+        try:
+            start_time = time.time()
+            last_activity = start_time
+            last_seen_len = 0
+            retries = 0
+
+            self.master.mav.param_request_list_send(
+                target_system,
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+            )
+
+            while True:
+                if self.mission_ended:
+                    self.logger.critical("Mission stopped: aborting parameter download")
+                    return None
+
+                count = state["count"]
+                cur_len = len(state["indices"])
+
+                if count > 0 and cur_len >= count:
+                    pstate = self.master.param_state.get(param_key)
+                    params = pstate.params if pstate is not None else {}
+                    result = {name: float(val) for name, val in sorted(params.items())}
+                    self.logger.info("Downloaded complete parameter table (%d parameters)", len(result))
+                    return result
+
+                now = time.time()
+                if cur_len > last_seen_len:
+                    last_seen_len = cur_len
+                    last_activity = now
+                    retries = 0
+
+                if timeout is not None and now - start_time >= timeout:
+                    self.logger.error(
+                        "Timeout: parameter table download incomplete (%d/%s received)",
+                        cur_len, count if count > 0 else "?"
+                    )
+                    return None
+
+                if now - last_activity >= retry_timeout:
+                    retries += 1
+                    if retries > max_retries:
+                        self.logger.error(
+                            "Failed to download parameter table: max retries (%d) exceeded (%d/%s received)",
+                            max_retries, cur_len, count if count > 0 else "?"
+                        )
+                        return None
+
+                    last_activity = now
+                    if count == 0:
+                        self.logger.warning(
+                            "No PARAM_VALUE received yet: retrying PARAM_REQUEST_LIST (attempt %d/%d)..",
+                            retries, max_retries
+                        )
+                        self.master.mav.param_request_list_send(
+                            target_system,
+                            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+                        )
+                    else:
+                        missing = [i for i in range(count) if i not in state["indices"]]
+                        batch = missing[:20]
+                        self.logger.warning(
+                            "Missing %d/%d parameters: requesting batch of %d indices (attempt %d/%d)..",
+                            len(missing), count, len(batch), retries, max_retries
+                        )
+                        for idx in batch:
+                            self.master.mav.param_request_read_send(
+                                target_system,
+                                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                                b"",
+                                idx
+                            )
+
+                time.sleep(0.02)
+        finally:
+            if self.master is not None:
+                self.master.message_hooks = [h for h in self.master.message_hooks if h is not _param_hook]
+
+    @staticmethod
+    def _format_param_value(val: float) -> str:
+        """Formats a numeric parameter value cleanly for ArduPilot .param files."""
+        fval = float(val)
+        if fval.is_integer() and abs(fval) < 1e12:
+            return str(int(fval))
+        if fval != 0.0 and abs(fval) < 1e-6:
+            return f"{fval:.7g}"
+        return f"{fval:.6f}".rstrip("0").rstrip(".")
+
+    @staticmethod
+    def _parse_param_file(filepath: str|os.PathLike) -> dict[str, float]:
+        """Parses an ArduPilot (.param/.parm) or QGroundControl (.params) parameter file into a dict."""
+        path = Path(filepath)
+        params: dict[str, float] = {}
+        with path.open("r", encoding="utf-8") as fh:
+            for line_no, raw_line in enumerate(fh, start=1):
+                line = raw_line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                tokens = line.replace(",", " ").split()
+                if len(tokens) == 2:
+                    name, val_str = tokens[0], tokens[1]
+                elif len(tokens) == 5:
+                    # QGroundControl .params format: Vehicle-Id Component-Id Name Value Type
+                    name, val_str = tokens[2], tokens[3]
+                else:
+                    raise ValueError(f"Invalid parameter entry at line {line_no}: {raw_line.strip()!r}")
+
+                if not name or len(name) > 16:
+                    raise ValueError(f"Invalid parameter name at line {line_no}: {name!r}")
+                if val_str.lower().startswith("0x"):
+                    val = float(int(val_str, 16))
+                else:
+                    val = float(val_str)
+                if not math.isfinite(val):
+                    raise ValueError(f"Non-finite parameter value at line {line_no}: {val_str!r}")
+                params[name] = val
+        return params
+
+    def export_parameters(self,
+            filepath: str|os.PathLike,
+            parameters: dict[str, float]|None = None,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
+        """Exports flight controller parameters to a standard ArduPilot ``.param`` file.
+
+        If ``parameters`` is not provided, automatically downloads the complete parameter table from the flight
+        controller via ``get_all_parameters()`` before writing the file.
+
+        Args:
+            filepath (str|os.PathLike): Destination ``.param`` / ``.parm`` file path. Parent directories are created automatically.
+            parameters (dict[str, float]|None): Optional parameter dictionary to export directly (offline). If ``None``, downloads all parameters from the vehicle. Default: ``None``.
+            target_system (int|None): Target MAVLink system ID (used when ``parameters`` is ``None``). Defaults to the master's ID.
+            **separator (str): Delimiter between parameter name and value (``","`` for standard Mission Planner ``.param``, or ``" "`` / ``"\\t"`` for MAVProxy ``.parm``). Default: ``","``.
+            **timeout (float|None): Overall download timeout in seconds when ``parameters`` is ``None``. Default: ``15.0``.
+            **use_cache (bool): Pass-through to ``get_all_parameters()`` when ``parameters`` is ``None``. Default: ``False``.
+
+        Returns:
+            bool: ``True`` if the parameter file was written successfully, ``False`` otherwise.
+        """
+        separator = str(kwargs.get('separator', ","))
+        if parameters is None:
+            params = self.get_all_parameters(
+                timeout=kwargs.get('timeout', 15.0),
+                target_system=target_system,
+                use_cache=kwargs.get('use_cache', False),
+                retry_timeout=kwargs.get('retry_timeout', 1.0),
+                max_retries=kwargs.get('max_retries', 3),
+            )
+            if params is None:
+                return False
+        else:
+            params = dict(parameters)
+
+        try:
+            out_path = Path(filepath)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            lines = ["# ArduPilot parameters exported by pyMAVLinCS"]
+            for name in sorted(params.keys()):
+                val = params[name]
+                if not isinstance(name, str) or not name or len(name) > 16:
+                    raise ValueError(f"Invalid parameter name: {name!r}")
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                    raise ValueError(f"Invalid value for parameter '{name}': {val!r}")
+                lines.append(f"{name}{separator}{_System._format_param_value(val)}")
+            out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.logger.info("Exported %d parameters to %s", len(params), out_path)
+            return True
+        except (OSError, ValueError) as exc:
+            self.logger.error("Failed to export parameters to '%s': %s", filepath, exc)
+            return False
+
+    def load_parameters(self,
+            filepath: str|os.PathLike,
+            apply: bool = True,
+            target_system: int|None = None,
+            **kwargs
+        ) -> dict[str, float]|None:
+        """Loads parameters from an ArduPilot ``.param`` / ``.parm`` (or QGroundControl ``.params``) file and optionally applies them to the flight controller.
+
+        Supports comma-separated (``NAME,VALUE``), whitespace/tab-separated (``NAME VALUE``), hexadecimal values
+        (``0x...``), ``#`` comments, and 5-column QGroundControl ``.params`` files.
+
+        Args:
+            filepath (str|os.PathLike): Path to the parameter file to load.
+            apply (bool): If ``True``, writes each parameter to the flight controller using ``write_parameter()``. If ``False``, only parses and returns the dictionary without sending anything. Default: ``True``.
+            target_system (int|None): Target MAVLink system ID (used when ``apply=True``). Defaults to the master's ID.
+            **skip_unchanged (bool): When ``apply=True``, skips writing parameters whose cached value already matches within ``tolerance`` (speeds up restoring full backups). Default: ``False``.
+            **timeout_ack (float|None): Per-parameter ``PARAM_VALUE`` confirmation timeout in seconds. Default: ``2.0``.
+            **retry_timeout (float): Per-parameter retry timeout in seconds. Default: ``0.5``.
+            **max_retries (int): Per-parameter max retries on timeout. Default: ``3``.
+            **tolerance (float): Value verification tolerance passed to ``write_parameter()``. Default: ``1e-4``.
+
+        Returns:
+            dict[str, float]|None:
+                - When ``apply=False``: Dictionary of all parsed parameters, or ``None`` if reading/parsing failed.
+                - When ``apply=True``: Dictionary of parameters successfully applied/confirmed on the vehicle, or
+                  ``None`` if the file could not be read or actions are blocked.
+        """
+        try:
+            parsed = _System._parse_param_file(filepath)
+        except (OSError, ValueError) as exc:
+            self.logger.error("Failed to load parameter file '%s': %s", filepath, exc)
+            return None
+
+        if not apply:
+            return parsed
+
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Unable to apply parameters")
+            return None
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Unable to apply parameters")
+            return None
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return None
+
+        if target_system is None:
+            target_system = self.master.target_system
+
+        skip_unchanged = bool(kwargs.get('skip_unchanged', False))
+        timeout_ack = kwargs.get('timeout_ack', 2.0)
+        retry_timeout = float(kwargs.get('retry_timeout', 0.5))
+        max_retries = int(kwargs.get('max_retries', 3))
+        tolerance = float(kwargs.get('tolerance', 1e-4))
+
+        param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        pstate = self.master.param_state.get(param_key)
+        cached_params = pstate.params if pstate is not None else {}
+
+        applied: dict[str, float] = {}
+        for name, value in parsed.items():
+            if self.mission_ended:
+                self.logger.critical("Mission stopped: aborting parameter load")
+                break
+
+            if skip_unchanged:
+                current_val = cached_params.get(name)
+                if current_val is not None and math.isclose(float(current_val), value, rel_tol=tolerance, abs_tol=tolerance):
+                    applied[name] = float(current_val)
+                    continue
+
+            ok = self.write_parameter(
+                parameter=name,
+                value=value,
+                param_type=mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                retry_timeout=retry_timeout,
+                max_retries=max_retries,
+                tolerance=tolerance,
+            )
+            if ok:
+                applied[name] = value
+
+        self.logger.info("Applied %d/%d parameters from %s", len(applied), len(parsed), filepath)
+        return applied
 
     def write_parameter(self,
             parameter: str,

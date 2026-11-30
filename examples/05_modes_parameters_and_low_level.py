@@ -49,6 +49,14 @@ def main():
         print("Requesting full parameter list to populate local cache...")
         drone.request_all_parameters()
 
+        # Download the complete parameter table, export to .param, and inspect / reload a profile
+        all_params = drone.get_all_parameters(timeout=20.0)
+        if all_params is not None:
+            print(f"Downloaded {len(all_params)} parameters")
+            drone.export_parameters("vehicle_backup.param", parameters=all_params)
+            loaded = drone.load_parameters("vehicle_backup.param", apply=False)
+            print(f"Parsed {len(loaded) if loaded else 0} parameters from vehicle_backup.param")
+
         print("Writing parameter PILOT_THR_FILT = 1.0 Hz and waiting for PARAM_VALUE confirmation...")
         if drone.write_parameter(
             parameter="PILOT_THR_FILT",

@@ -2638,6 +2638,137 @@ def test_vision_position_and_odometry_offline(tmp_path):
         mav.close()
 
 
+def test_all_parameters_and_param_files_offline(tmp_path):
+    """Tests get_all_parameters() (with dropped-index recovery), export_parameters(), and load_parameters() offline."""
+    from pathlib import Path
+    from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+
+    mav = MAVLinCS(
+        address="udpout:127.0.0.1:14600",
+        timeout_heartbeat=0,
+        mavlogfile=str(tmp_path / "all_params.tlog"),
+        relative_path_to_cwd=False,
+        pos_rate=0,
+    )
+    try:
+        mav.master.target_system = 1
+        ap = mavlink2.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        param_store = [
+            ("ARMING_CHECK", 0.0, mavutil.mavlink.MAV_PARAM_TYPE_INT32),
+            ("PILOT_THR_FILT", 0.5, mavutil.mavlink.MAV_PARAM_TYPE_REAL32),
+            ("WPNAV_SPEED", 500.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32),
+            ("LOG_BITMASK", 65535.0, mavutil.mavlink.MAV_PARAM_TYPE_INT32),
+        ]
+        drop_once = {2}  # Simulate dropping index 2 during PARAM_REQUEST_LIST stream
+        written = []
+
+        def emit_param(idx):
+            name, val, ptype = param_store[idx]
+            raw = ap.param_value_encode(name.encode("ascii"), float(val), ptype, len(param_store), idx).pack(ap)
+            parsed = mav.master.mav.parse_char(raw)
+            assert parsed is not None
+            parsed._timestamp = time.time()
+            mav.master.post_message(parsed)
+
+        def on_send(m):
+            mtype = m.get_type()
+            if mtype == "PARAM_REQUEST_LIST":
+                for idx in range(len(param_store)):
+                    if idx in drop_once:
+                        drop_once.remove(idx)
+                        continue
+                    emit_param(idx)
+            elif mtype == "PARAM_REQUEST_READ":
+                if 0 <= m.param_index < len(param_store):
+                    emit_param(m.param_index)
+            elif mtype == "PARAM_SET":
+                pid = m.param_id.decode("ascii").rstrip("\x00") if isinstance(m.param_id, bytes) else str(m.param_id).rstrip("\x00")
+                written.append((pid, float(m.param_value), int(m.param_type)))
+                for idx, (n, _, pt) in enumerate(param_store):
+                    if n == pid:
+                        param_store[idx] = (n, float(m.param_value), pt)
+                        emit_param(idx)
+                        break
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. get_all_parameters() recovers dropped index 2 via PARAM_REQUEST_READ
+        all_p = mav.get_all_parameters(timeout=3.0, retry_timeout=0.1, max_retries=3)
+        assert all_p is not None
+        assert len(all_p) == 4
+        assert list(all_p.keys()) == sorted(all_p.keys())
+        assert math.isclose(all_p["WPNAV_SPEED"], 500.0)
+        assert math.isclose(all_p["PILOT_THR_FILT"], 0.5)
+
+        # 2. Cached retrieval with timeout=0 & use_cache=True
+        cached = mav.get_all_parameters(timeout=0, use_cache=True)
+        assert cached == all_p
+        assert mav.get_all_parameters(timeout=0, use_cache=False) is None
+
+        # 3. export_parameters() both from explicit dict and auto-download, then parse back
+        out_param = tmp_path / "subdir" / "backup.param"
+        assert mav.export_parameters(out_param, parameters=all_p) is True
+        content = out_param.read_text(encoding="utf-8")
+        assert "ARMING_CHECK,0" in content
+        assert "PILOT_THR_FILT,0.5" in content
+        assert "LOG_BITMASK,65535" in content
+
+        out_parm = tmp_path / "backup.parm"
+        assert mav.export_parameters(out_parm, separator=" ", timeout=3.0, use_cache=True) is True
+        assert "WPNAV_SPEED 500" in out_parm.read_text(encoding="utf-8")
+
+        # 4. load_parameters() with mixed formats: .param (comma), .parm (space + hex + comments), QGC 5-column .params
+        mixed_file = tmp_path / "profile.param"
+        mixed_file.write_text(
+            "# Flight profile\n"
+            "PILOT_THR_FILT,1.25  # inline comment\n"
+            "WPNAV_SPEED\t750\n"
+            "LOG_BITMASK 0xFFFF\n"
+            "1\t1\tARMING_CHECK\t0\t6\n",
+            encoding="utf-8",
+        )
+        parsed_only = mav.load_parameters(mixed_file, apply=False)
+        assert parsed_only == {
+            "PILOT_THR_FILT": 1.25,
+            "WPNAV_SPEED": 750.0,
+            "LOG_BITMASK": 65535.0,
+            "ARMING_CHECK": 0.0,
+        }
+
+        # Apply with skip_unchanged=True: ARMING_CHECK (0) and LOG_BITMASK (65535) skipped; 2 changed params written
+        written.clear()
+        applied = mav.load_parameters(mixed_file, apply=True, skip_unchanged=True, timeout_ack=1.0)
+        assert applied is not None and len(applied) == 4
+        written_names = [w[0] for w in written]
+        assert set(written_names) == {"PILOT_THR_FILT", "WPNAV_SPEED"}
+        assert math.isclose(param_store[1][1], 1.25)
+        assert math.isclose(param_store[2][1], 750.0)
+
+        # 5. Parse real ArduPilot .parm files shipped in tests/ardupilot/Tools/autotest/default_params
+        default_params_dir = Path(__file__).resolve().parent / "ardupilot" / "Tools" / "autotest" / "default_params"
+        if default_params_dir.is_dir():
+            for sample_file in sorted(default_params_dir.glob("*.parm"))[:10]:
+                loaded = mav.load_parameters(sample_file, apply=False)
+                assert loaded is not None and len(loaded) > 0, f"Failed to parse {sample_file.name}"
+
+        # 6. Error handling and safety guards
+        assert mav.load_parameters(tmp_path / "does_not_exist.param", apply=False) is None
+        bad_file = tmp_path / "bad.param"
+        bad_file.write_text("BROKEN LINE WITH THREE TOKENS\n", encoding="utf-8")
+        assert mav.load_parameters(bad_file, apply=False) is None
+
+        mav.allow_actions = False
+        assert mav.load_parameters(mixed_file, apply=True) is None
+        mav.allow_actions = True
+        mav.mission_ended = True
+        assert mav.get_all_parameters(timeout=1.0) is None
+        assert mav.export_parameters(tmp_path / "aborted.param") is False
+        assert mav.load_parameters(mixed_file, apply=True) is None
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False
@@ -2748,6 +2879,9 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.set_ekf_origin(0.0, 0.0, 0.0) is False
     assert math.isnan(drone.request_home_position().latitude_home)
     assert math.isnan(drone.get_parameter("SYSID_MYGCS"))
+    assert drone.get_all_parameters(timeout=1.0) is None
+    assert drone.export_parameters("aborted.param") is False
+    assert drone.load_parameters("nonexistent.param", apply=True) is None
     assert drone.download_mission() is None
     assert drone.download_rally_points() is None
     assert drone.download_geofence() is None
