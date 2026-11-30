@@ -2553,6 +2553,222 @@ class _FlightControl(_System):
         )
         self.logger.debug("Landing Target sent")
 
+    @staticmethod
+    def _normalize_covariance_21(cov: list[float]|tuple[float, ...]|None) -> list[float]:
+        """Normalizes a covariance specification into a 21-element upper-triangular 6x6 row-major list."""
+        if cov is None:
+            return [math.nan] + [0.0] * 20
+        if not isinstance(cov, (list, tuple)):
+            raise ValueError("Covariance must be None, a 6-element diagonal sequence, or a 21-element sequence")
+        if len(cov) == 6:
+            out = [0.0] * 21
+            for idx, val in zip((0, 6, 11, 15, 18, 20), cov):
+                out[idx] = float(val)
+            return out
+        if len(cov) == 21:
+            return [float(v) for v in cov]
+        raise ValueError(f"Covariance length must be 6 or 21, got {len(cov)}")
+
+    def send_vision_position_estimate(self,
+            x: float,
+            y: float,
+            z: float,
+            roll: float = 0.0,
+            pitch: float = 0.0,
+            yaw: float = 0.0,
+            covariance: list[float]|tuple[float, ...]|None = None,
+            reset_counter: int = 0,
+            **kwargs
+        ) -> bool:
+        """Sends an external vision pose estimate via ``VISION_POSITION_ESTIMATE`` for GPS-denied navigation.
+
+        Args:
+            x (float): Local North (X) position in meters.
+            y (float): Local East (Y) position in meters.
+            z (float): Local Down (Z) position in meters.
+            roll (float): Roll angle in radians. Default: ``0.0``.
+            pitch (float): Pitch angle in radians. Default: ``0.0``.
+            yaw (float): Yaw angle in radians. Default: ``0.0``.
+            covariance (list[float]|tuple[float, ...]|None): Pose 6x6 covariance (states ``x, y, z, roll, pitch, yaw``):
+
+                - ``None``: Unknown covariance (sets first element to ``NaN`` per MAVLink specification).
+                - 6-element sequence: Diagonal variances ``(var_x, var_y, var_z, var_roll, var_pitch, var_yaw)``,
+                  automatically expanded into the 21-element upper-right triangle.
+                - 21-element sequence: Full row-major upper-right triangle of the 6x6 covariance matrix.
+
+                Default: ``None``.
+            reset_counter (int): Estimate reset counter (``0``-``255``), incremented whenever the VIO/SLAM estimator resets. Default: ``0``.
+            **time_usec (int|None): Timestamp in microseconds since UNIX epoch or system boot. Defaults to ``self.time_usec``.
+
+        Returns:
+            bool: ``True`` if the ``VISION_POSITION_ESTIMATE`` message was sent, ``False`` otherwise.
+
+        Note:
+            - Works with both **ArduPilot** (``VISO_TYPE = 1``) and **PX4** (``EKF2_EV_CTRL``).
+            - Coordinates use the local NED frame (``x`` = North, ``y`` = East, ``z`` = Down).
+        """
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Unable to send VISION_POSITION_ESTIMATE")
+            return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Unable to send VISION_POSITION_ESTIMATE")
+            return False
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return False
+
+        time_usec = kwargs.get('time_usec', None)
+        for label, val in (("x", x), ("y", y), ("z", z), ("roll", roll), ("pitch", pitch), ("yaw", yaw)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                self.logger.error("Invalid %s value for VISION_POSITION_ESTIMATE: %s", label, val)
+                return False
+        if isinstance(reset_counter, bool) or not isinstance(reset_counter, int) or not (0 <= reset_counter <= 255):
+            self.logger.error("Invalid reset_counter: %s (must be an int in [0, 255])", reset_counter)
+            return False
+        if time_usec is None:
+            ts = self.time_usec
+        elif isinstance(time_usec, bool) or not isinstance(time_usec, int) or time_usec < 0:
+            self.logger.error("Invalid time_usec: %s (must be a non-negative int)", time_usec)
+            return False
+        else:
+            ts = time_usec
+
+        try:
+            cov_21 = _FlightControl._normalize_covariance_21(covariance)
+        except (ValueError, TypeError) as exc:
+            self.logger.error("Invalid covariance for VISION_POSITION_ESTIMATE: %s", exc)
+            return False
+
+        self.logger.debug("Sending VISION_POSITION_ESTIMATE (x=%.3f, y=%.3f, z=%.3f)..", x, y, z)
+        self.master.mav.vision_position_estimate_send(
+            ts,
+            float(x),
+            float(y),
+            float(z),
+            float(roll),
+            float(pitch),
+            float(yaw),
+            cov_21,
+            reset_counter,
+        )
+        return True
+
+    def send_odometry(self,
+            x: float = math.nan,
+            y: float = math.nan,
+            z: float = math.nan,
+            q: list[float]|tuple[float, float, float, float]|None = None,
+            vx: float = math.nan,
+            vy: float = math.nan,
+            vz: float = math.nan,
+            rollspeed: float = math.nan,
+            pitchspeed: float = math.nan,
+            yawspeed: float = math.nan,
+            frame_id: int = mavutil.mavlink.MAV_FRAME_LOCAL_NED,
+            child_frame_id: int = mavutil.mavlink.MAV_FRAME_BODY_FRD,
+            pose_covariance: list[float]|tuple[float, ...]|None = None,
+            velocity_covariance: list[float]|tuple[float, ...]|None = None,
+            reset_counter: int = 0,
+            estimator_type: int = mavutil.mavlink.MAV_ESTIMATOR_TYPE_VIO,
+            quality: int = 0,
+            **kwargs
+        ) -> bool:
+        """Sends external 6-DoF odometry (pose and/or twist) via ``ODOMETRY`` for VIO / SLAM / ROS navigation.
+
+        Args:
+            x (float): X position in meters (``NaN`` if not provided). Default: ``NaN``.
+            y (float): Y position in meters (``NaN`` if not provided). Default: ``NaN``.
+            z (float): Z position in meters (``NaN`` if not provided). Default: ``NaN``.
+            q (list[float]|tuple[float, float, float, float]|None): Attitude quaternion ``[w, x, y, z]`` representing
+                rotation from ``child_frame_id`` to ``frame_id``. ``None`` sends ``[NaN, NaN, NaN, NaN]`` (unknown).
+                Default: ``None``.
+            vx (float): Linear velocity along X in m/s (``NaN`` if not provided). Default: ``NaN``.
+            vy (float): Linear velocity along Y in m/s (``NaN`` if not provided). Default: ``NaN``.
+            vz (float): Linear velocity along Z in m/s (``NaN`` if not provided). Default: ``NaN``.
+            rollspeed (float): Roll angular rate in rad/s (``NaN`` if not provided). Default: ``NaN``.
+            pitchspeed (float): Pitch angular rate in rad/s (``NaN`` if not provided). Default: ``NaN``.
+            yawspeed (float): Yaw angular rate in rad/s (``NaN`` if not provided). Default: ``NaN``.
+            frame_id (int): ``MAV_FRAME`` reference frame for position and orientation. Default: ``MAV_FRAME_LOCAL_NED``.
+            child_frame_id (int): ``MAV_FRAME`` reference frame for linear and angular velocities. Default: ``MAV_FRAME_BODY_FRD``.
+            pose_covariance (list[float]|tuple[float, ...]|None): Pose 6x6 covariance (``None`` for unknown, 6 diagonal variances, or 21 upper-triangular entries). Default: ``None``.
+            velocity_covariance (list[float]|tuple[float, ...]|None): Velocity 6x6 covariance (``None`` for unknown, 6 diagonal variances, or 21 upper-triangular entries). Default: ``None``.
+            reset_counter (int): Estimate reset counter (``0``-``255``), incremented on estimator reset. Default: ``0``.
+            estimator_type (int): ``MAV_ESTIMATOR_TYPE`` indicating the odometry source. Default: ``MAV_ESTIMATOR_TYPE_VIO``.
+            quality (int): Odometry quality metric: ``-1`` (failed), ``0`` (unknown), or ``1``-``100`` (worst to best). Default: ``0``.
+            **time_usec (int|None): Timestamp in microseconds since UNIX epoch or system boot. Defaults to ``self.time_usec``.
+
+        Returns:
+            bool: ``True`` if the ``ODOMETRY`` message was sent, ``False`` otherwise.
+
+        Note:
+            - Works with both **ArduPilot** (``VISO_TYPE = 1``) and **PX4** (``EKF2_EV_CTRL``).
+            - Any unused position, orientation, or velocity fields may be left as ``NaN`` (or ``None`` for ``q``).
+        """
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Unable to send ODOMETRY")
+            return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Unable to send ODOMETRY")
+            return False
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return False
+
+        time_usec = kwargs.get('time_usec', None)
+        if q is None:
+            quat = [math.nan, math.nan, math.nan, math.nan]
+        elif isinstance(q, (list, tuple)) and len(q) == 4 and all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) for v in q
+        ):
+            quat = [float(v) for v in q]
+        else:
+            self.logger.error("Invalid quaternion q for ODOMETRY: %s (must be None or 4 floats [w, x, y, z])", q)
+            return False
+
+        if isinstance(reset_counter, bool) or not isinstance(reset_counter, int) or not (0 <= reset_counter <= 255):
+            self.logger.error("Invalid reset_counter: %s (must be an int in [0, 255])", reset_counter)
+            return False
+        if isinstance(quality, bool) or not isinstance(quality, int) or not (-1 <= quality <= 100):
+            self.logger.error("Invalid quality: %s (must be an int in [-1, 100])", quality)
+            return False
+        if time_usec is None:
+            ts = self.time_usec
+        elif isinstance(time_usec, bool) or not isinstance(time_usec, int) or time_usec < 0:
+            self.logger.error("Invalid time_usec: %s (must be a non-negative int)", time_usec)
+            return False
+        else:
+            ts = time_usec
+
+        try:
+            pose_cov_21 = _FlightControl._normalize_covariance_21(pose_covariance)
+            vel_cov_21 = _FlightControl._normalize_covariance_21(velocity_covariance)
+        except (ValueError, TypeError) as exc:
+            self.logger.error("Invalid covariance for ODOMETRY: %s", exc)
+            return False
+
+        self.logger.debug("Sending ODOMETRY (frame=%s, child_frame=%s)..", frame_id, child_frame_id)
+        self.master.mav.odometry_send(
+            ts,
+            int(frame_id),
+            int(child_frame_id),
+            float(x),
+            float(y),
+            float(z),
+            quat,
+            float(vx),
+            float(vy),
+            float(vz),
+            float(rollspeed),
+            float(pitchspeed),
+            float(yawspeed),
+            pose_cov_21,
+            vel_cov_21,
+            reset_counter,
+            int(estimator_type),
+            quality,
+        )
+        return True
+
     def do_land_start(self,
             target_system: int|None = None,
             **kwargs

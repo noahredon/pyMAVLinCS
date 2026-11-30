@@ -91,8 +91,10 @@ def test_guided_full_flight_sequence(drone):
     assert isinstance(drone.set_gimbal_angles(pitch=-45.0, yaw=0.0, timeout_ack=1), bool)
     assert isinstance(drone.set_gimbal_retract(timeout_ack=1), bool)
 
-    # Stream a precision landing target offset in BODY_FRD frame
+    # Stream a precision landing target offset in BODY_FRD frame and external VIO/odometry packets
     drone.send_landing_target(x=0.2, y=-0.1, z=14.0)
+    assert drone.send_vision_position_estimate(x=0.0, y=0.0, z=-14.0, yaw=0.0) is True
+    assert drone.send_odometry(x=0.0, y=0.0, z=-14.0, q=[1.0, 0.0, 0.0, 0.0], vx=0.0, vy=0.0, vz=0.0) is True
 
     # 6. Speed control (set_speed) for 6 seconds at 3.5 m/s
     target_speed = 3.5

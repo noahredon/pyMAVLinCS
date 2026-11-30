@@ -89,6 +89,9 @@ def main():
             alt = drone.position_gps().relative_alt
             # Simulated vision sensor detecting the pad slightly ahead (+0.2m) and right (+0.1m)
             drone.send_landing_target(x=0.2, y=0.1, z=max(alt, 0.5))
+            # Example GPS-denied VIO / SLAM pose and 6-DoF odometry streaming (for companion computers)
+            drone.send_vision_position_estimate(x=0.0, y=0.0, z=-max(alt, 0.5), yaw=0.0)
+            drone.send_odometry(x=0.0, y=0.0, z=-max(alt, 0.5), q=[1.0, 0.0, 0.0, 0.0], vx=0.0, vy=0.0, vz=0.0)
             time.sleep(0.1)  # 10 Hz update rate
 
         print("Touchdown complete! Retracting gimbal...")

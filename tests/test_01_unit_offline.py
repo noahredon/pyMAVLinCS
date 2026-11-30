@@ -2550,6 +2550,94 @@ def test_sensor_and_preflight_diagnostics_offline(tmp_path):
         mav.close()
 
 
+def test_vision_position_and_odometry_offline(tmp_path):
+    """Tests send_vision_position_estimate() and send_odometry() offline (payloads, covariances, validation, guards)."""
+    mav = MAVLinCS(
+        address="udpout:127.0.0.1:14599",
+        timeout_heartbeat=0,
+        mavlogfile=str(tmp_path / "vio_odom.tlog"),
+        relative_path_to_cwd=False,
+        pos_rate=0,
+    )
+    try:
+        sent = []
+        mav.set_additional_send_callback(lambda m: sent.append(m))
+
+        # 1. send_vision_position_estimate(): default unknown covariance (NaN in [0]), 6-element diagonal, 21-element full
+        assert mav.send_vision_position_estimate(x=1.5, y=-2.0, z=-3.5, roll=0.1, pitch=-0.05, yaw=1.57, reset_counter=2, time_usec=123456) is True
+        vpe1 = sent[-1]
+        assert vpe1.get_type() == "VISION_POSITION_ESTIMATE"
+        assert vpe1.usec == 123456 and vpe1.reset_counter == 2
+        assert math.isclose(vpe1.x, 1.5, abs_tol=1e-5) and math.isclose(vpe1.z, -3.5, abs_tol=1e-5)
+        assert math.isnan(vpe1.covariance[0]) and len(vpe1.covariance) == 21
+
+        assert mav.send_vision_position_estimate(
+            x=0.0, y=0.0, z=-1.0, covariance=(0.01, 0.02, 0.03, 0.04, 0.05, 0.06)
+        ) is True
+        vpe2 = sent[-1]
+        for idx, expected in zip((0, 6, 11, 15, 18, 20), (0.01, 0.02, 0.03, 0.04, 0.05, 0.06)):
+            assert math.isclose(vpe2.covariance[idx], expected, abs_tol=1e-6)
+        assert vpe2.covariance[1] == 0.0
+
+        full_cov = [float(i) * 0.001 for i in range(21)]
+        assert mav.send_vision_position_estimate(x=0.0, y=0.0, z=0.0, covariance=full_cov) is True
+        assert math.isclose(sent[-1].covariance[20], 0.02, abs_tol=1e-6)
+
+        # Invalid inputs for send_vision_position_estimate()
+        assert mav.send_vision_position_estimate(math.nan, 0.0, 0.0) is False
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0, covariance=[0.1, 0.2]) is False
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0, reset_counter=300) is False
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0, time_usec=-1) is False
+
+        # 2. send_odometry(): full 6-DoF pose + twist, and partial/default NaN fields
+        assert mav.send_odometry(
+            x=2.0, y=3.0, z=-4.0,
+            q=(1.0, 0.0, 0.0, 0.0),
+            vx=0.5, vy=-0.2, vz=0.1,
+            rollspeed=0.01, pitchspeed=0.02, yawspeed=0.03,
+            pose_covariance=(0.05, 0.05, 0.05, 0.01, 0.01, 0.02),
+            velocity_covariance=(0.1, 0.1, 0.1, 0.02, 0.02, 0.02),
+            reset_counter=4,
+            estimator_type=mavutil.mavlink.MAV_ESTIMATOR_TYPE_VIO,
+            quality=95,
+            time_usec=999000,
+        ) is True
+        od1 = sent[-1]
+        assert od1.get_type() == "ODOMETRY"
+        assert od1.time_usec == 999000 and od1.reset_counter == 4 and od1.quality == 95
+        assert od1.frame_id == mavutil.mavlink.MAV_FRAME_LOCAL_NED
+        assert od1.child_frame_id == mavutil.mavlink.MAV_FRAME_BODY_FRD
+        assert od1.estimator_type == mavutil.mavlink.MAV_ESTIMATOR_TYPE_VIO
+        assert math.isclose(od1.x, 2.0) and math.isclose(od1.vx, 0.5)
+        assert list(od1.q) == [1.0, 0.0, 0.0, 0.0]
+        assert math.isclose(od1.pose_covariance[20], 0.02, abs_tol=1e-6)
+        assert math.isclose(od1.velocity_covariance[0], 0.1, abs_tol=1e-6)
+
+        assert mav.send_odometry(x=1.0, y=2.0, z=-1.0) is True
+        od2 = sent[-1]
+        assert all(math.isnan(v) for v in od2.q)
+        assert math.isnan(od2.vx) and math.isnan(od2.pose_covariance[0]) and math.isnan(od2.velocity_covariance[0])
+
+        # Invalid inputs for send_odometry()
+        assert mav.send_odometry(q=[1.0, 0.0, 0.0]) is False
+        assert mav.send_odometry(quality=-2) is False
+        assert mav.send_odometry(quality=101) is False
+        assert mav.send_odometry(reset_counter=-1) is False
+        assert mav.send_odometry(pose_covariance=[1.0, 2.0]) is False
+        assert mav.send_odometry(velocity_covariance=[1.0]) is False
+
+        # 3. Safety guards
+        mav.allow_actions = False
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0) is False
+        assert mav.send_odometry(x=0.0, y=0.0, z=0.0) is False
+        mav.allow_actions = True
+        mav.mission_ended = True
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0) is False
+        assert mav.send_odometry(x=0.0, y=0.0, z=0.0) is False
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False
@@ -2627,6 +2715,8 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.do_follow(target_system=2) is None
     assert drone.do_follow_with_takeoff(target_system=2) is None
     assert drone.send_landing_target(0.0, 0.0, 1.0) is None
+    assert drone.send_vision_position_estimate(0.0, 0.0, 0.0) is False
+    assert drone.send_odometry(x=0.0, y=0.0, z=0.0) is False
 
     # Test blocking via mission_ended = True
     drone.allow_actions = True
@@ -2651,6 +2741,8 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.do_follow(target_system=2) is None
     assert drone.do_follow_with_takeoff(target_system=2) is None
     assert drone.send_landing_target(0.0, 0.0, 1.0) is None
+    assert drone.send_vision_position_estimate(0.0, 0.0, 0.0) is False
+    assert drone.send_odometry(x=0.0, y=0.0, z=0.0) is False
     assert drone.set_home(0.0, 0.0, 0.0) is False
     assert drone.set_home_current_pos() is False
     assert drone.set_ekf_origin(0.0, 0.0, 0.0) is False
