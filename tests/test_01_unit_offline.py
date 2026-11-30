@@ -159,6 +159,28 @@ def test_statustext_receiver_chunk_reassembly():
     msg_dup = DummyStatustext(text="A" * 50 + "BCDEF", mid=0, chunk_seq=0)
     assert receiver.parse(msg_dup) is None
 
+    # Expired incomplete multi-chunk sequences (e.g. lost trailing chunk) are purged
+    short_receiver = StatustextReceiver(pending_timeout=0.05)
+    lost_chunk0 = DummyStatustext(text="X" * 50, mid=77, chunk_seq=0)
+    assert short_receiver.parse(lost_chunk0) is None
+    assert key in short_receiver._statustexts_by_sysidcompid
+    assert 77 in short_receiver._statustexts_by_sysidcompid[key]
+    assert short_receiver.purge_expired() == 0  # Still fresh
+
+    time.sleep(0.08)
+    # Reusing the same mid=77 after expiration starts a fresh message (old chunk is purged first)
+    fresh_msg = DummyStatustext(text="FRESH", mid=77, chunk_seq=0)
+    res = short_receiver.parse(fresh_msg)
+    assert res is not None and res.text == "FRESH"
+    assert short_receiver._statustexts_by_sysidcompid == {}
+
+    # Explicit purge_expired() cleans up orphaned entries and removes empty sysid/compid buckets
+    orphan = DummyStatustext(text="Y" * 50, mid=88, chunk_seq=0)
+    assert short_receiver.parse(orphan) is None
+    time.sleep(0.08)
+    assert short_receiver.purge_expired() == 1
+    assert short_receiver._statustexts_by_sysidcompid == {}
+
 
 def test_mavlogger_and_setup_logger(tmp_path):
     # 1. Test MavLogger binary .tlog creation and writing (auto-adds .tlog on disk)

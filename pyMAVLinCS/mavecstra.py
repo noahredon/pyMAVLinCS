@@ -284,11 +284,44 @@ class _PendingText(object):
 
 class StatustextReceiver:
     """Manages the reception and reassembly of multi-chunk ``STATUSTEXT`` messages."""
-    def __init__(self):
-        """Initializes the ``STATUSTEXT`` receiver."""
+    def __init__(self, pending_timeout: float = 5.0):
+        """Initializes the ``STATUSTEXT`` receiver.
+
+        Args:
+            pending_timeout (float): Maximum inactivity duration in seconds before an incomplete multi-chunk
+                ``STATUSTEXT`` sequence is purged. Default: ``5.0``.
+        """
+        self._pending_timeout: float = float(pending_timeout)
         self._statustexts_by_sysidcompid: dict[tuple[int, int], dict[int, _PendingText]] = {}
         self._last_statustext: dict = {}
         self._last_statustext_time: dict[tuple[int, int], float] = {}
+
+    def purge_expired(self, now: float|None = None) -> int:
+        """Removes expired incomplete multi-chunk ``STATUSTEXT`` sequences whose last chunk exceeded ``pending_timeout``.
+
+        Args:
+            now (float|None): Current monotonic timestamp in seconds (defaults to ``time.monotonic()``).
+
+        Returns:
+            int: Number of expired incomplete entries removed.
+        """
+        if now is None:
+            now = time.monotonic()
+        removed = 0
+        empty_keys = []
+        for key, pending_by_mid in self._statustexts_by_sysidcompid.items():
+            expired_mids = [
+                mid for mid, pending in pending_by_mid.items()
+                if now - pending.last_chunk_time > self._pending_timeout
+            ]
+            for mid in expired_mids:
+                del pending_by_mid[mid]
+                removed += 1
+            if not pending_by_mid:
+                empty_keys.append(key)
+        for key in empty_keys:
+            del self._statustexts_by_sysidcompid[key]
+        return removed
     
     def last_statustext_from_sysidcompid(self, key: tuple[int, int]):
         """Returns the last complete ``STATUSTEXT`` received from ``(sysid, compid)``.
@@ -310,6 +343,9 @@ class StatustextReceiver:
         Returns:
             MAVLink_message|None: Reassembled ``STATUSTEXT`` message once complete, or ``None`` if incomplete.
         """
+        now = time.monotonic()
+        self.purge_expired(now=now)
+
         key = (m.get_srcSystem(), m.get_srcComponent())
         if key not in self._statustexts_by_sysidcompid:
             self._statustexts_by_sysidcompid[key] = {}
@@ -327,7 +363,8 @@ class StatustextReceiver:
             # all chunks received!
             out = pending.accumulated_statustext()
             del self._statustexts_by_sysidcompid[key][mid]
-            now = time.monotonic()
+            if not self._statustexts_by_sysidcompid[key]:
+                del self._statustexts_by_sysidcompid[key]
             last_t = self._last_statustext_time.get(key)
             if key not in self._last_statustext or out != self._last_statustext[key].text or last_t is None or now > last_t + 2:
                 m.text = out
