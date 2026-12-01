@@ -3033,6 +3033,118 @@ def test_concurrent_recv_match_and_commands_offline():
         mav.close()
 
 
+def test_link_monitoring_and_discovered_systems_offline():
+    """Tests last_heartbeat_age(), is_connected(), discovered_systems(), and link lost/restored callbacks."""
+    import threading
+
+    mav = MAVLinCS(
+        address="udpin:127.0.0.1:0",
+        timeout_heartbeat=0,
+        pos_rate=0,
+        mavlogfile=None,
+        connection_timeout=0.15,
+    )
+    try:
+        mav.master.target_system = 1
+
+        # 1. Before any HEARTBEAT is received
+        assert math.isnan(mav.last_heartbeat_age())
+        assert mav.is_connected() is False
+        assert mav.discovered_systems() == []
+        assert mav.discovered_systems(vehicles_only=False) == []
+
+        def send_hb(src_sys: int, src_comp: int, mav_type: int, autopilot: int):
+            sender = mavutil.mavlink.MAVLink(None, srcSystem=src_sys, srcComponent=src_comp)
+            pkt = sender.heartbeat_encode(
+                mav_type,
+                autopilot,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+                4,
+                mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(sender)
+            decoded = mav.master.mav.parse_char(pkt)
+            assert decoded is not None
+            mav.master.post_message(decoded)
+
+        lost_events: list[int] = []
+        restored_events: list[int] = []
+        lost_ev = threading.Event()
+        restored_ev = threading.Event()
+
+        def on_lost(sysid: int):
+            # Calling link getters inside callback must never deadlock
+            assert mav.is_connected(sysid, max_age=0.15) is False
+            _ = mav.discovered_systems()
+            lost_events.append(sysid)
+            lost_ev.set()
+
+        def on_restored(sysid: int):
+            assert mav.is_connected(sysid, max_age=0.15) is True
+            restored_events.append(sysid)
+            restored_ev.set()
+
+        mav.set_connection_lost_callback(on_lost, timeout=0.15)
+        mav.set_connection_restored_callback(on_restored)
+
+        # 2. Multi-vehicle discovery + non-vehicle component filtering (GCS & gimbal)
+        send_hb(1, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        send_hb(2, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        send_hb(255, mavutil.mavlink.MAV_COMP_ID_MISSIONPLANNER, mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+        send_hb(1, mavutil.mavlink.MAV_COMP_ID_GIMBAL, mavutil.mavlink.MAV_TYPE_GIMBAL, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+
+        assert mav.discovered_systems() == [1, 2]
+        assert mav.discovered_systems(max_age=3.0) == [1, 2]
+        assert mav.discovered_systems(vehicles_only=False) == [1, 2, 255]
+        assert mav.is_connected() is True
+        assert mav.is_connected(2) is True
+        assert mav.is_connected(255) is False  # GCS is not an autopilot
+        assert mav.is_connected(99) is False
+        assert mav.is_connected(max_age=0.0) is False
+        assert mav.is_connected(max_age=-1.0) is False
+        assert mav.is_connected(max_age=math.nan) is False
+        assert mav.discovered_systems(max_age=0.0) == []
+        assert 0.0 <= mav.last_heartbeat_age(1) < 1.0
+        assert 0.0 <= mav.last_heartbeat_age(2) < 1.0
+        assert math.isnan(mav.last_heartbeat_age(255))
+        # Initial discovery must NOT trigger restored callback
+        assert lost_events == []
+        assert restored_events == []
+
+        # 3. Keep sysid=1 alive (plus send gimbal HBs on sysid=2!) while sysid=2 autopilot goes silent
+        # Gimbal HBs on sysid=2 must NOT keep autopilot sysid=2 alive!
+        deadline = time.monotonic() + 0.6
+        while time.monotonic() < deadline and not lost_ev.is_set():
+            send_hb(1, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+            send_hb(2, mavutil.mavlink.MAV_COMP_ID_GIMBAL, mavutil.mavlink.MAV_TYPE_GIMBAL, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+            time.sleep(0.04)
+
+        assert lost_ev.is_set(), "Expected connection_lost_callback for sysid=2"
+        # Wait one more tick to ensure lost callback does not fire repeatedly while still lost
+        send_hb(1, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        time.sleep(0.08)
+        assert lost_events == [2]
+        assert mav.is_connected(1, max_age=0.15) is True
+        assert mav.is_connected(2, max_age=0.15) is False
+        assert mav.discovered_systems(max_age=0.15) == [1]
+        assert mav.discovered_systems() == [1, 2]
+
+        # 4. Restore sysid=2 -> restored callback fires exactly once
+        send_hb(2, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        send_hb(2, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        assert restored_ev.is_set()
+        assert restored_events == [2]
+        assert mav.is_connected(2, max_age=0.15) is True
+
+        # 5. Closing resets link tracking state
+        mav.close()
+        assert mav.is_connected() is False
+        assert math.isnan(mav.last_heartbeat_age())
+        assert mav.discovered_systems() == []
+    finally:
+        if mav.mavthread.is_thread_active():
+            mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False

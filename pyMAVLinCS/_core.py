@@ -6,6 +6,7 @@ import os
 import time
 import logging
 import math
+import threading
 from typing import Callable
 import geopy
 from geopy import Point
@@ -90,6 +91,7 @@ class _Core:
             **home_request_delay (int): Delay (in seconds) between automatic ``HOME_POSITION`` requests. Default: ``3``.
             **sysid_to_request_home (None|int|set|list[int]|tuple[int]): System ID(s) to which ``HOME_POSITION`` requests are sent regularly. Default: ``None``.
             **command_ack_to_hide (None|int|set|list[int]|tuple[int]): ``MAV_CMD`` ID(s) whose ``COMMAND_ACK`` logs are downgraded to debug level. Default: ``None``.
+            **connection_timeout (float): Inactivity timeout in seconds (without vehicle ``HEARTBEAT``) before triggering ``connection_lost_callback``. Default: ``3.0``.
 
         Note:
             - If ``target_system`` is ``None``, the MAVLink ID of the first detected vehicle is used as target.
@@ -113,6 +115,10 @@ class _Core:
         home_request_delay = kwargs.get('home_request_delay', 3)
         sysid_to_request_home = kwargs.get('sysid_to_request_home', None)
         command_ack_to_hide = kwargs.get('command_ack_to_hide', mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE)
+        connection_timeout = kwargs.get('connection_timeout', 3.0)
+        if isinstance(connection_timeout, bool) or math.isnan(connection_timeout) or connection_timeout <= 0:
+            logger.warning("Invalid connection_timeout %s: falling back to 3.0 s", connection_timeout)
+            connection_timeout = 3.0
 
         # -----------------------
         # User-provided variables
@@ -176,6 +182,14 @@ class _Core:
         self._additional_send_callback: Callable|None = None
         self._mcc_callback: Callable|None = None
         self._statustext_callback: Callable|None = None
+
+        self._link_lock: threading.Lock = threading.Lock()
+        self._connection_timeout: float = float(connection_timeout)
+        self._last_heartbeat_mono: dict[int, float] = {}
+        self._all_heartbeat_mono: dict[int, float] = {}
+        self._lost_systems: set[int] = set()
+        self._connection_lost_callback: Callable|None = None
+        self._connection_restored_callback: Callable|None = None
 
         self.mavthread: MavThread = MavThread(
             mavlincs=self
@@ -340,6 +354,10 @@ class _Core:
         )
 
         try:
+            with self._link_lock:
+                self._last_heartbeat_mono.clear()
+                self._all_heartbeat_mono.clear()
+                self._lost_systems.clear()
             self.master.first_byte = False
             self.master.mav.set_callback(self._recv_msg_callback)
             self.master.mav.set_send_callback(self._send_callback)
@@ -428,6 +446,12 @@ class _Core:
         
         # Stop background MAV thread
         self.mavthread.stop_thread()
+
+        # Reset link-health tracking state
+        with self._link_lock:
+            self._last_heartbeat_mono.clear()
+            self._all_heartbeat_mono.clear()
+            self._lost_systems.clear()
         
         # Close master MAVLink connection
         try:
@@ -649,12 +673,147 @@ class _Core:
             self.logger.debug(f"COMMAND_ACK received with code {m.result}: stop waiting for COMMAND_ACK")
             return bool(m.result == mavutil.mavlink.MAV_RESULT_ACCEPTED)
 
+    def _is_vehicle_heartbeat(self, m) -> bool:
+        """Returns True if ``m`` is a vehicle/autopilot HEARTBEAT (excludes GCS, gimbals, companions, ADS-B)."""
+        if m.get_srcComponent() != mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1:
+            return False
+        if self.master is not None:
+            return bool(self.master.probably_vehicle_heartbeat(m))
+        return m.autopilot != mavutil.mavlink.MAV_AUTOPILOT_INVALID
+
+    def _check_link_timeouts(self):
+        """Checks tracked vehicles for HEARTBEAT timeouts and fires ``connection_lost_callback`` once per loss."""
+        now = time.monotonic()
+        newly_lost: list[tuple[int, float]] = []
+        with self._link_lock:
+            timeout = self._connection_timeout
+            cb = self._connection_lost_callback
+            for sysid, last_ts in self._last_heartbeat_mono.items():
+                if sysid in self._lost_systems:
+                    continue
+                age = now - last_ts
+                if age > timeout:
+                    self._lost_systems.add(sysid)
+                    newly_lost.append((sysid, age))
+        for sysid, age in newly_lost:
+            self.logger.warning("Connection lost with system %s (no HEARTBEAT for %.1fs)", sysid, age)
+            if cb is not None:
+                try:
+                    cb(sysid)
+                except Exception:
+                    self.logger.exception("Error in connection_lost_callback for system %s", sysid)
+
+    def last_heartbeat_age(self, source_system: int|None = None) -> float:
+        """Returns the elapsed time in seconds since the last vehicle ``HEARTBEAT`` from ``source_system``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the vehicle. Defaults to the master's target system ID.
+
+        Returns:
+            float: Elapsed seconds since the last autopilot ``HEARTBEAT``, or ``NaN`` if none has been received yet.
+        """
+        if self.master is None:
+            return math.nan
+        if source_system is None:
+            source_system = self.master.target_system
+        with self._link_lock:
+            last_ts = self._last_heartbeat_mono.get(source_system)
+        if last_ts is None:
+            return math.nan
+        return max(0.0, time.monotonic() - last_ts)
+
+    def is_connected(self, source_system: int|None = None, max_age: float = 3.0) -> bool:
+        """Checks whether a vehicle has sent a ``HEARTBEAT`` within the last ``max_age`` seconds.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the vehicle. Defaults to the master's target system ID.
+            max_age (float): Maximum allowed ``HEARTBEAT`` age in seconds. Default: ``3.0``.
+
+        Returns:
+            bool: ``True`` if a recent autopilot ``HEARTBEAT`` was received within ``max_age``, ``False`` otherwise.
+        """
+        if isinstance(max_age, bool) or max_age is None or math.isnan(max_age) or max_age <= 0:
+            return False
+        age = self.last_heartbeat_age(source_system=source_system)
+        return not math.isnan(age) and age <= max_age
+
+    def discovered_systems(self, max_age: float|None = None, vehicles_only: bool = True) -> list[int]:
+        """Lists MAVLink system IDs discovered on the link via ``HEARTBEAT`` messages.
+
+        Args:
+            max_age (float|None): Optional maximum ``HEARTBEAT`` age in seconds to return only currently active systems (``None`` returns all systems seen since open). Default: ``None``.
+            vehicles_only (bool): If ``True``, returns only autopilots (``MAV_COMP_ID_AUTOPILOT1`` excluding GCS, gimbals, companions, and ADS-B). If ``False``, includes all systems emitting ``HEARTBEAT``. Default: ``True``.
+
+        Returns:
+            list[int]: Sorted list of discovered MAVLink system IDs.
+        """
+        if self.master is None:
+            return []
+        if max_age is not None and (isinstance(max_age, bool) or math.isnan(max_age) or max_age <= 0):
+            return []
+        now = time.monotonic()
+        with self._link_lock:
+            table = self._last_heartbeat_mono if vehicles_only else self._all_heartbeat_mono
+            if max_age is None:
+                return sorted(table.keys())
+            return sorted(sysid for sysid, ts in table.items() if (now - ts) <= max_age)
+
+    def set_connection_lost_callback(self, callback: Callable|None, timeout: float|None = None):
+        """Registers a callback executed once whenever a vehicle stops sending ``HEARTBEAT`` messages.
+
+        Args:
+            callback (Callable|None): Callable accepting 1 argument (the lost vehicle ``sysid: int``), or ``None`` to clear it.
+            timeout (float|None): Optional new inactivity threshold in seconds (must be ``> 0``; ``None`` keeps current ``connection_timeout``). Default: ``None``.
+
+        Note:
+            Executes on the background MAVLink thread — avoid slow or blocking operations.
+        """
+        with self._link_lock:
+            if timeout is not None:
+                if isinstance(timeout, bool) or math.isnan(timeout) or timeout <= 0:
+                    self.logger.error("Invalid connection timeout: %s (must be > 0)", timeout)
+                else:
+                    self._connection_timeout = float(timeout)
+            self._connection_lost_callback = callback
+
+    def set_connection_restored_callback(self, callback: Callable|None):
+        """Registers a callback executed whenever a previously lost vehicle resumes sending ``HEARTBEAT`` messages.
+
+        Args:
+            callback (Callable|None): Callable accepting 1 argument (the restored vehicle ``sysid: int``), or ``None`` to clear it.
+
+        Note:
+            Executes synchronously inside the receive callback — avoid slow or blocking operations.
+        """
+        with self._link_lock:
+            self._connection_restored_callback = callback
+
     def _recv_msg_callback(self, m):
         try:
             m._mavlincs_monotonic_ts = time.monotonic()
             self._mavlogger.log(m)
             # Analysis
-            if m.get_type() == "COMMAND_ACK" and getattr(m, "target_system", self.master.source_system) == self.master.source_system and getattr(m, "target_component", self.master.source_component) == self.master.source_component:
+            if m.get_type() == "HEARTBEAT":
+                sysid = m.get_srcSystem()
+                ts = m._mavlincs_monotonic_ts
+                restored_cb = None
+                was_restored = False
+                with self._link_lock:
+                    self._all_heartbeat_mono[sysid] = ts
+                    if self._is_vehicle_heartbeat(m):
+                        self._last_heartbeat_mono[sysid] = ts
+                        if sysid in self._lost_systems:
+                            self._lost_systems.discard(sysid)
+                            restored_cb = self._connection_restored_callback
+                            was_restored = True
+                if was_restored:
+                    self.logger.info("Connection restored with system %s", sysid)
+                    if restored_cb is not None:
+                        try:
+                            restored_cb(sysid)
+                        except Exception:
+                            self.logger.exception("Error in connection_restored_callback for system %s", sysid)
+            elif m.get_type() == "COMMAND_ACK" and getattr(m, "target_system", self.master.source_system) == self.master.source_system and getattr(m, "target_component", self.master.source_component) == self.master.source_component:
                 # Check that the COMMAND_ACK is intended for us
                 if m.command in mavutil.mavlink.enums["MAV_CMD"]:
                     command = mavutil.mavlink.enums["MAV_CMD"][m.command].name[8:]

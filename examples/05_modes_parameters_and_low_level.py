@@ -29,6 +29,13 @@ def main():
         print(f"MAVLink Dialect  : {drone.dialect}")
         print(f"Time since boot  : {drone.time_boot} s ({drone.time_boot_ms} ms)")
         print(f"Unix Timestamp   : {drone.time_usec} us")
+        print(
+            f"Link Status      : connected={drone.is_connected(max_age=3.0)}, "
+            f"last_hb={drone.last_heartbeat_age():.2f} s, "
+            f"vehicles={drone.discovered_systems(max_age=5.0)}"
+        )
+        drone.set_connection_lost_callback(lambda sysid: print(f"[WARN] Link lost with system {sysid}"), timeout=3.0)
+        drone.set_connection_restored_callback(lambda sysid: print(f"[INFO] Link restored with system {sysid}"))
         print(f"Autopilot        : {drone.autopilot_str()} (int={drone.autopilot_int()})")
         print(f"Current Mode     : {drone.mode()} (custom_mode={drone.custom_mode()})")
         print(

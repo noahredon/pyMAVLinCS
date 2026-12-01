@@ -274,6 +274,12 @@ class MavThread:
                     break
 
                 try:
+                    self._mavlincs._check_link_timeouts()
+                except Exception:
+                    if not self._disable_thread.is_set():
+                        self._mavlincs.logger.exception('Error while checking link timeouts')
+
+                try:
                     self._mavlincs.master.select(0.05)
                 except Exception:
                     time.sleep(0.05)

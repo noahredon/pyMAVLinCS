@@ -108,6 +108,8 @@ def reset_drone_flags(request):
     drone.set_additional_send_callback(None)
     drone.set_statustext_callback(None)
     drone.set_mcc_callback(None)
+    drone.set_connection_lost_callback(None)
+    drone.set_connection_restored_callback(None)
     yield
     drone.mission_ended = False
     drone.allow_actions = True

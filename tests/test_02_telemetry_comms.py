@@ -11,6 +11,9 @@ def test_telemetry_getters(drone):
     assert drone.time_boot >= 0
     assert drone.time_boot_ms >= 0
     assert drone.time_usec > 0
+    assert drone.is_connected() is True
+    assert 0.0 <= drone.last_heartbeat_age() < 3.0
+    assert drone.master.target_system in drone.discovered_systems(max_age=3.0)
 
     assert drone.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
     assert drone.autopilot_str() == "MAV_AUTOPILOT_ARDUPILOTMEGA"
