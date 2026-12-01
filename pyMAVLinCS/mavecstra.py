@@ -16,15 +16,15 @@ class MavThread:
     """Manages background MAVLink reception, periodic ``HEARTBEAT`` sending, and thread-safe transmission."""
     def __init__(self,
             mavlincs,
-            queue_maxsize: int = 100,
+            queue_maxsize: int = 500,
             msg_timeout: float = 1.0
         ):
         """Initializes the background MAVLink thread manager.
 
         Args:
             mavlincs (MAVLinCS): Linked ``MAVLinCS`` instance.
-            queue_maxsize (int): Maximum number of buffered messages in the receive queue. Default: ``100``.
-            msg_timeout (float): Maximum age in seconds before a queued message is discarded as stale. Default: ``1.0``.
+            queue_maxsize (int): Maximum number of buffered messages in the receive ring buffer. Default: ``500``.
+            msg_timeout (float): Maximum age in seconds before a buffered message is ignored as stale. Default: ``1.0``.
         """
         mavlincs.logger.debug("Initializing MavThread..")
 
@@ -44,12 +44,13 @@ class MavThread:
         # Thread is initially disabled
         self._thread_disabled.set()
 
-        self._lock: threading.Lock = threading.Lock() # To prevent certain conflicts
-
+        # Non-destructive sequence-indexed ring buffer with per-thread cursors
+        self._lock: threading.Lock = threading.Lock()
+        self._cond: threading.Condition = threading.Condition(self._lock)
         self._queue_maxsize: int = max(1, int(queue_maxsize))
-        self._queue: deque = deque(maxlen=self._queue_maxsize)
-
-        self._msg_received: threading.Event = threading.Event()
+        self._ring: deque = deque(maxlen=self._queue_maxsize)
+        self._next_seq: int = 0
+        self._thread_local: threading.local = threading.local()
         self._last_msg_timeout: float = msg_timeout
 
         self._mavlincs.logger.debug("MavThread initialized")
@@ -58,6 +59,12 @@ class MavThread:
         """send a MAVLink message, multi-thread safe"""
         if self._mavlincs.master is None:
             return
+        # Initialize a brand-new thread's cursor right before transmitting so it will not
+        # falsely match an older ACK sent earlier by another thread, while still catching
+        # replies arriving immediately (or synchronously inside send_callback).
+        if not hasattr(self._thread_local, "cursor"):
+            with self._lock:
+                self._thread_local.cursor = self._next_seq
         with self._send_lock:
             buf = mavmsg.pack(self._mavlincs.master.mav, force_mavlink1=force_mavlink1)
             self._mavlincs.master.write(buf)
@@ -84,6 +91,8 @@ class MavThread:
         """Starts the background reception and ``HEARTBEAT`` thread."""
         if not self.is_thread_active(): # Thread is closed
             self._mavlincs.logger.debug("Starting Thread..")
+            with self._cond:
+                self._ring.clear()
             self._thread_disabled.clear()
             self._disable_thread.clear()
             self._thread = threading.Thread(target=self._thread_func, args=(), daemon=True)
@@ -97,6 +106,8 @@ class MavThread:
         if self.is_thread_active(): # Thread is open
             self._mavlincs.logger.debug("Closing Thread..")
             self._disable_thread.set()
+            with self._cond:
+                self._cond.notify_all()
             self._thread_disabled.wait()
             if self._thread is not None:
                 self._thread.join(timeout=0.3)
@@ -104,26 +115,58 @@ class MavThread:
         else:
             self._mavlincs.logger.warning("Thread already closed but attempting to close it: aborting")
 
+    def push_msg(self, msg) -> None:
+        """Appends a single incoming MAVLink message to the broadcast ring buffer and wakes waiting threads.
+
+        Args:
+            msg (MAVLink_message): Incoming MAVLink message to publish.
+        """
+        with self._cond:
+            self._ring.append((self._next_seq, msg))
+            self._next_seq += 1
+            self._cond.notify_all()
+
+    def push_msgs(self, msgs) -> None:
+        """Appends a batch of incoming MAVLink messages to the broadcast ring buffer and wakes waiting threads.
+
+        Args:
+            msgs (Iterable[MAVLink_message]): Incoming MAVLink messages to publish.
+        """
+        if not msgs:
+            return
+        with self._cond:
+            for m in msgs:
+                self._ring.append((self._next_seq, m))
+                self._next_seq += 1
+            self._cond.notify_all()
+
     def recv_msg(self):
-        """Pops and returns the oldest non-expired MAVLink message from the queue (same logic as pymavlink).
+        """Returns the next unread, non-expired MAVLink message for the calling thread.
 
-        Traverses the queue from oldest to newest:
-
-        - If a message is too old (``t - timestamp > last_msg_timeout``), discards it and continues.
-        - If a valid message is found, returns it (newer messages remain in the queue).
-        - If no valid message remains, empties the queue and returns ``None``.
+        Each thread maintains an independent read cursor over the bounded receive ring buffer,
+        so concurrent ``recv_match()`` / ``wait_command_ack()`` calls across multiple threads
+        never consume or discard messages intended for other threads.
 
         Returns:
-            MAVLink_message|None: Next valid message, or ``None`` if the queue is empty.
+            MAVLink_message|None: Next unread valid message for this thread, or ``None`` if none is available.
         """
         t_mono = time.monotonic()
         t_wall = None
 
         with self._lock:
-            # Traverse from the head (oldest)
-            while self._queue:
-                m = self._queue[0]  # oldest
-                # if too old -> remove and continue
+            cursor = getattr(self._thread_local, "cursor", 0)
+            if not self._ring or cursor >= self._next_seq:
+                return None
+
+            # Fast-forward cursor if the ring buffer has moved past it
+            oldest_seq = self._ring[0][0]
+            if cursor < oldest_seq:
+                cursor = oldest_seq
+
+            start_idx = cursor - oldest_seq
+            ring_len = len(self._ring)
+            for idx in range(start_idx, ring_len):
+                seq, m = self._ring[idx]
                 mono_ts = getattr(m, "_mavlincs_monotonic_ts", None)
                 if mono_ts is not None:
                     expired = (t_mono - mono_ts) > self._last_msg_timeout
@@ -132,26 +175,36 @@ class MavThread:
                         t_wall = time.time()
                     expired = (t_wall - getattr(m, "_timestamp", 0)) > self._last_msg_timeout
                 if expired:
-                    self._queue.popleft()
                     continue
-                # otherwise message is valid: remove and return it
-                valid_msg = self._queue.popleft()
-                # if queue is now empty, clear the event
-                if not self._queue:
-                    self._msg_received.clear()
-                return valid_msg
+                self._thread_local.cursor = seq + 1
+                return m
 
-            # if we reach here, no valid messages left (queue empty or all too old)
-            self._msg_received.clear()
+            # All remaining buffered messages were expired
+            self._thread_local.cursor = self._next_seq
             return None
 
     def select(self, timeout):
-        """Waits up to ``timeout`` seconds for incoming messages to arrive (same logic as pymavlink).
+        """Waits up to ``timeout`` seconds until at least one unread message is available for the calling thread.
 
         Args:
             timeout (float|None): Maximum wait time in seconds.
+
+        Returns:
+            bool: ``True`` if unread messages are available, ``False`` on timeout.
         """
-        self._msg_received.wait(timeout=timeout)
+        with self._cond:
+            cursor = getattr(self._thread_local, "cursor", 0)
+
+            def _has_unread() -> bool:
+                return (
+                    self._next_seq > cursor
+                    and bool(self._ring)
+                    and self._ring[-1][0] >= cursor
+                )
+
+            if _has_unread():
+                return True
+            return self._cond.wait_for(_has_unread, timeout=timeout)
 
     def _heartbeat_sent_callback(self):
         self._mavlincs.timesync_handler._heartbeat_sent_callback()
@@ -201,8 +254,9 @@ class MavThread:
                     break
 
                 list_msgs.clear()
+                batch_limit = min(self._queue_maxsize, 64)
                 try:
-                    for _ in range(self._queue_maxsize):
+                    for _ in range(batch_limit):
                         if self._disable_thread.is_set():
                             break
                         m = self._mavlincs.master.recv_msg()
@@ -214,11 +268,7 @@ class MavThread:
                         self._mavlincs.logger.exception('Error while receiving MAVLink message')
                 finally:
                     if list_msgs:
-                        with self._lock:
-                            # Add to the bounded queue. If full, deque(maxlen) will automatically remove the oldest.
-                            self._queue.extend(list_msgs)
-                            # Signal that a message is available
-                            self._msg_received.set()
+                        self.push_msgs(list_msgs)
 
                 if self._disable_thread.is_set():
                     break
@@ -231,6 +281,8 @@ class MavThread:
             if not self._disable_thread.is_set():
                 self._mavlincs.logger.exception('Error in Thread')
         finally:
+            with self._cond:
+                self._cond.notify_all()
             self._thread_disabled.set()
 
 

@@ -329,9 +329,7 @@ def test_upload_mission_offline_handshake_and_retries():
         def push_incoming(msg):
             msg.pack(ap_mav)
             msg._timestamp = time.time()
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(msg)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(msg)
 
         def on_gcs_send(m):
             nonlocal count_attempts, item1_attempts
@@ -542,9 +540,7 @@ def test_landing_and_return_path_commands_offline():
             )
             ack.pack(ap_mav)
             ack._timestamp = time.time()
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(ack)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(ack)
 
         def on_gcs_send(m):
             if m.get_type() == "COMMAND_LONG":
@@ -671,9 +667,7 @@ def test_land_vehicle_types_offline():
                 decoded = mav.master.mav.decode(bytearray(pkt))
                 decoded._timestamp = time.time()
                 mav.master.post_message(decoded)
-                with mav.mavthread._lock:
-                    mav.mavthread._queue.append(decoded)
-                    mav.mavthread._msg_received.set()
+                mav.mavthread.push_msg(decoded)
 
             def send_hb(custom_mode: int, armed: bool):
                 base_mode = mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
@@ -772,9 +766,7 @@ def test_takeoff_vehicle_types_offline():
                 decoded = mav.master.mav.decode(bytearray(pkt))
                 decoded._timestamp = time.time()
                 mav.master.post_message(decoded)
-                with mav.mavthread._lock:
-                    mav.mavthread._queue.append(decoded)
-                    mav.mavthread._msg_received.set()
+                mav.mavthread.push_msg(decoded)
 
             def send_hb(custom_mode: int):
                 inject(ap_mav.heartbeat_encode(
@@ -937,9 +929,7 @@ def test_vtol_state_and_transition_offline():
             decoded = mav.master.mav.decode(bytearray(pkt))
             decoded._timestamp = time.time()
             mav.master.post_message(decoded)
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(decoded)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(decoded)
 
         # 1. Verify vtol_state() and vtol_state_str() for all valid MAV_VTOL_STATE values
         for state_val, state_name in [
@@ -1102,9 +1092,7 @@ def test_arm_non_armable_modes_offline():
                 decoded = mav.master.mav.decode(bytearray(pkt))
                 decoded._timestamp = time.time()
                 mav.master.post_message(decoded)
-                with mav.mavthread._lock:
-                    mav.mavthread._queue.append(decoded)
-                    mav.mavthread._msg_received.set()
+                mav.mavthread.push_msg(decoded)
 
             def send_hb(custom_mode: int, armed: bool = False):
                 base_mode = mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
@@ -1306,9 +1294,7 @@ def test_return_to_launch_vehicle_types_offline():
                 decoded = mav.master.mav.decode(bytearray(pkt))
                 decoded._timestamp = time.time()
                 mav.master.post_message(decoded)
-                with mav.mavthread._lock:
-                    mav.mavthread._queue.append(decoded)
-                    mav.mavthread._msg_received.set()
+                mav.mavthread.push_msg(decoded)
 
             init_mode = 4 if mav_type == mavutil.mavlink.MAV_TYPE_QUADROTOR else 15
             inject(ap_mav.heartbeat_encode(
@@ -1358,9 +1344,7 @@ def test_download_mission_offline_handshake_and_retries():
         def push_incoming(msg):
             msg.pack(ap_mav)
             msg._timestamp = time.time()
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(msg)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(msg)
 
         # 1. Empty mission (count=0) -> returns [] and sends MISSION_ACK(ACCEPTED)
         acks_sent = []
@@ -1483,9 +1467,7 @@ def test_set_current_waypoint_offline():
             decoded = mav.master.mav.decode(bytearray(pkt))
             decoded._timestamp = time.time()
             mav.master.post_message(decoded)
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(decoded)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(decoded)
 
         # Simulate ArduPlane autopilot
         inject(ap_mav.heartbeat_encode(
@@ -1577,9 +1559,7 @@ def test_rally_points_and_geofence_offline():
         def push(msg):
             msg.pack(ap_mav)
             msg._timestamp = time.time()
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(msg)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(msg)
 
         def on_send(m):
             mtype = m.get_type()
@@ -1670,9 +1650,7 @@ def test_loiter_altitude_and_heading_commands_offline():
             decoded = mav.master.mav.decode(bytearray(pkt))
             decoded._timestamp = time.time()
             mav.master.post_message(decoded)
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(decoded)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(decoded)
 
         # ArduPlane in GUIDED mode with valid GPS position
         inject(ap_mav.heartbeat_encode(
@@ -1795,9 +1773,7 @@ def test_parachute_and_landing_gear_offline():
             decoded = mav.master.mav.decode(bytearray(pkt))
             decoded._timestamp = time.time()
             mav.master.post_message(decoded)
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(decoded)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(decoded)
 
         # 1. Invalid inputs rejected before sending
         for bad_action in (-1, 3, 99, True, False, "RELEASE"):
@@ -2078,9 +2054,7 @@ def test_mission_file_import_export_offline(tmp_path):
             decoded = mav.master.mav.decode(bytearray(pkt))
             decoded._timestamp = time.time()
             mav.master.post_message(decoded)
-            with mav.mavthread._lock:
-                mav.mavthread._queue.append(decoded)
-                mav.mavthread._msg_received.set()
+            mav.mavthread.push_msg(decoded)
 
         def on_send(m):
             mtype = m.get_type()
@@ -2214,9 +2188,7 @@ def test_pause_and_resume_mission_offline(tmp_path):
             if parsed is not None:
                 parsed._timestamp = time.time()
                 mav.master.sysid_state[1].messages[parsed.get_type()] = parsed
-                with mav.mavthread._lock:
-                    mav.mavthread._queue.append(parsed)
-                    mav.mavthread._msg_received.set()
+                mav.mavthread.push_msg(parsed)
 
         def set_vehicle(mav_type, autopilot, custom_mode=0, base_mode=mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED, vtol_state=None):
             inject(ap_mav.heartbeat_encode(
@@ -2381,9 +2353,7 @@ def test_wait_mission_item_reached_offline(tmp_path):
             parsed = mav.master.mav.parse_char(raw)
             if parsed is not None:
                 parsed._timestamp = time.time()
-                with mav.mavthread._lock:
-                    mav.mavthread._queue.append(parsed)
-                    mav.mavthread._msg_received.set()
+                mav.mavthread.push_msg(parsed)
 
         # 1. Invalid seq values rejected immediately
         for bad_seq in (-1, True, False, 1.5, "1"):
@@ -2864,6 +2834,201 @@ def test_monotonic_clock_resilience_offline(monkeypatch):
         assert ts_handler.parse(decoded) is True
         latency_ms = ts_handler.get_latence_ms_with_sysidcompid((1, 1))
         assert 0 <= latency_ms < 1000
+    finally:
+        mav.close()
+
+
+def test_concurrent_recv_match_and_commands_offline():
+    """Tests thread-safe concurrent recv_match()/wait_command_ack()/upload_mission() on MavThread."""
+    import threading
+
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def decode_and_push(msg, delay: float = 0.0, wall_ts: float | None = None, mono_ts: float | None = None):
+            pkt = msg.pack(ap_mav)
+
+            def _deliver():
+                if delay > 0:
+                    time.sleep(delay)
+                decoded = mav.master.mav.decode(bytearray(pkt))
+                if wall_ts is not None:
+                    decoded._timestamp = wall_ts
+                else:
+                    decoded._timestamp = time.time()
+                if mono_ts is not None:
+                    decoded._mavlincs_monotonic_ts = mono_ts
+                mav.master.post_message(decoded)
+                mav.mavthread.push_msg(decoded)
+
+            if delay > 0:
+                threading.Thread(target=_deliver, daemon=True).start()
+            else:
+                _deliver()
+
+        # Seed autopilot heartbeat (ArduCopter) so set_gimbal_angles / change_speed / upload_mission proceed
+        decode_and_push(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR,
+            mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+            4,
+            mavutil.mavlink.MAV_STATE_ACTIVE,
+        ))
+
+        # 1. Concurrent multi-thread commands: gimbal + speed + mission upload + telemetry noise
+        cmd_ack_result = {
+            mavutil.mavlink.MAV_CMD_DO_MOUNT_CONTROL: mavutil.mavlink.MAV_RESULT_ACCEPTED,
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW: mavutil.mavlink.MAV_RESULT_ACCEPTED,
+            mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED: mavutil.mavlink.MAV_RESULT_ACCEPTED,
+        }
+        mission_total = [0]
+
+        def on_gcs_send(m):
+            mtype = m.get_type()
+            if mtype == "COMMAND_LONG":
+                res = cmd_ack_result.get(m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED)
+                ack = ap_mav.command_ack_encode(
+                    m.command, res, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                )
+                # Slight staggered delay so ACKs interleave across threads
+                delay = 0.015 if m.command == mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED else 0.005
+                decode_and_push(ack, delay=delay)
+            elif mtype == "MISSION_COUNT":
+                mission_total[0] = int(m.count)
+                req = ap_mav.mission_request_int_encode(
+                    mav.master.source_system, mav.master.source_component,
+                    0, mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+                )
+                decode_and_push(req, delay=0.01)
+            elif mtype in ("MISSION_ITEM_INT", "MISSION_ITEM"):
+                next_seq = int(m.seq) + 1
+                if next_seq < mission_total[0]:
+                    req = ap_mav.mission_request_int_encode(
+                        mav.master.source_system, mav.master.source_component,
+                        next_seq, mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+                    )
+                    decode_and_push(req, delay=0.01)
+                else:
+                    ack = ap_mav.mission_ack_encode(
+                        mav.master.source_system, mav.master.source_component,
+                        mavutil.mavlink.MAV_MISSION_ACCEPTED,
+                        mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+                    )
+                    decode_and_push(ack, delay=0.01)
+
+        mav.set_additional_send_callback(on_gcs_send)
+
+        stop_noise = threading.Event()
+        barrier = threading.Barrier(3)
+        results = {}
+
+        def noise_feeder():
+            while not stop_noise.is_set():
+                decode_and_push(ap_mav.attitude_encode(0, 0.1, 0.2, 0.3, 0.0, 0.0, 0.0))
+                time.sleep(0.004)
+
+        def gimbal_worker():
+            barrier.wait(timeout=2.0)
+            results["gimbal"] = [
+                mav.set_gimbal_angles(pitch=-30.0 - i, yaw=0.0, timeout_ack=1.5)
+                for i in range(5)
+            ]
+
+        def speed_worker():
+            barrier.wait(timeout=2.0)
+            results["speed"] = [
+                mav.change_speed(speed=5.0 + i, timeout_ack=1.5)
+                for i in range(5)
+            ]
+
+        def mission_worker():
+            barrier.wait(timeout=2.0)
+            wps = [
+                (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 48.0, 2.0, 20.0),
+                (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 48.001, 2.001, 25.0),
+                (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 48.002, 2.002, 30.0),
+            ]
+            results["mission"] = mav.upload_mission(wps, clear_existing=False, timeout=3.0)
+
+        t_noise = threading.Thread(target=noise_feeder, daemon=True)
+        t_gimbal = threading.Thread(target=gimbal_worker, daemon=True)
+        t_speed = threading.Thread(target=speed_worker, daemon=True)
+        t_mission = threading.Thread(target=mission_worker, daemon=True)
+
+        t_noise.start()
+        t_gimbal.start()
+        t_speed.start()
+        t_mission.start()
+
+        for t in (t_gimbal, t_speed, t_mission):
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "Concurrent worker hung!"
+        stop_noise.set()
+        t_noise.join(timeout=1.0)
+
+        assert results["gimbal"] == [True] * 5
+        assert results["speed"] == [True] * 5
+        assert results["mission"] is True
+
+        # 2. Same-thread IN_PROGRESS -> ACCEPTED and no duplicate consumption on next call
+        mav.set_additional_send_callback(None)
+        cmd_id = mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        decode_and_push(ap_mav.command_ack_encode(
+            cmd_id, mavutil.mavlink.MAV_RESULT_IN_PROGRESS, 0, 0,
+            mav.master.source_system, mav.master.source_component,
+        ))
+        decode_and_push(ap_mav.command_ack_encode(
+            cmd_id, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+            mav.master.source_system, mav.master.source_component,
+        ), delay=0.02)
+        assert mav.wait_command_ack(command=cmd_id, timeout=1.0) is True
+        # Second call with no new ACK must time out (not re-read the already-consumed ACCEPTED ACK)
+        assert mav.wait_command_ack(command=cmd_id, timeout=0.06) is None
+
+        # 3. Brand-new thread isolation: Thread B must NOT match Thread A's recent ACCEPTED ACK
+        mav.set_additional_send_callback(on_gcs_send)
+        cmd_ack_result[mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED] = mavutil.mavlink.MAV_RESULT_ACCEPTED
+        res_a = []
+        t_a = threading.Thread(target=lambda: res_a.append(mav.change_speed(8.0, timeout_ack=1.0)), daemon=True)
+        t_a.start()
+        t_a.join(timeout=2.0)
+        assert res_a == [True]
+
+        # Now autopilot refuses Thread B's command; Thread B must see FAILED (False), not Thread A's ACCEPTED
+        cmd_ack_result[mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED] = mavutil.mavlink.MAV_RESULT_FAILED
+        res_b = []
+        t_b = threading.Thread(target=lambda: res_b.append(mav.change_speed(12.0, timeout_ack=1.0)), daemon=True)
+        t_b.start()
+        t_b.join(timeout=2.0)
+        assert res_b == [False]
+
+        # 4. Non-blocking recv_match, expired filtering, and ring-overflow cursor fast-forward
+        mav.set_additional_send_callback(None)
+        # Drain current thread cursor
+        while mav.recv_match(blocking=False) is not None:
+            pass
+        assert mav.recv_match(blocking=False) is None
+
+        # Push an expired message followed by a fresh message
+        decode_and_push(
+            ap_mav.vfr_hud_encode(1.0, 2.0, 90, 50, 10.0, 0.0),
+            mono_ts=time.monotonic() - 5.0,
+        )
+        decode_and_push(ap_mav.vfr_hud_encode(9.0, 10.0, 180, 60, 20.0, 1.0))
+        fresh = mav.recv_match(type="VFR_HUD", blocking=False)
+        assert fresh is not None and math.isclose(fresh.airspeed, 9.0, rel_tol=1e-5)
+        assert mav.recv_match(type="VFR_HUD", blocking=False) is None
+
+        # Overflow ring buffer (> queue_maxsize) and ensure cursor fast-forwards cleanly
+        overflow_count = mav.mavthread._queue_maxsize + 50
+        for _ in range(overflow_count):
+            decode_and_push(ap_mav.attitude_encode(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        decode_and_push(ap_mav.vfr_hud_encode(42.0, 42.0, 270, 75, 30.0, 2.0))
+        after_overflow = mav.recv_match(type="VFR_HUD", blocking=False)
+        assert after_overflow is not None and math.isclose(after_overflow.airspeed, 42.0, rel_tol=1e-5)
     finally:
         mav.close()
 

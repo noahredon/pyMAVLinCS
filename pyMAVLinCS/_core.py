@@ -494,7 +494,13 @@ class _Core:
             m = self.mavthread.recv_msg()
             if m is None:
                 if blocking:
-                    self.mavthread.select(0.05)
+                    wait_s = 0.05
+                    if timeout is not None:
+                        remaining = (start_time + timeout) - time.monotonic()
+                        if remaining <= 0:
+                            return None
+                        wait_s = min(0.05, remaining)
+                    self.mavthread.select(wait_s)
                     continue
                 return None
             if type is not None and not m.get_type() in type:
