@@ -1,0 +1,169 @@
+import math
+import os
+import signal
+import subprocess
+import time
+import pytest
+from pymavlink import mavutil
+from pyMAVLinCS import MAVLinCS
+from pyMAVLinCS.setup_logger import setup_logger, default_logger
+
+
+@pytest.fixture(scope="module")
+def px4_sitl(tmp_path_factory):
+    """Starts headless PX4 SIH SITL (sihsim_quadx) on offboard UDP port 14540 and tears it down after the module."""
+    workspace = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    build_dir = os.path.join(workspace, "tests", "PX4-Autopilot", "build", "px4_sitl_sih")
+    px4_bin = os.path.join(build_dir, "bin", "px4")
+    etc_dir = os.path.join(build_dir, "etc")
+
+    if not os.path.isfile(px4_bin):
+        raise FileNotFoundError(
+            f"PX4 SIH binary not found at {px4_bin}. "
+            "Build it with: make -C tests/PX4-Autopilot px4_sitl_sih"
+        )
+
+    workdir = str(tmp_path_factory.mktemp("px4_sitl_run"))
+
+    # Provide a minimal px4-rc.mavlink in workdir (prepended to PATH) so PX4 opens only
+    # the dedicated offboard/API UDP channel (14580 -> 14540) without broadcasting or
+    # forwarding on GCS port 14550 (zero cross-talk with ArduPilot SITL instances).
+    mavlink_rc = os.path.join(workdir, "px4-rc.mavlink")
+    with open(mavlink_rc, "w", encoding="utf-8") as f:
+        f.write(
+            "#!/bin/sh\n"
+            "mavlink start -x -u 14580 -r 4000000 -o 14540\n"
+        )
+    os.chmod(mavlink_rc, 0o755)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{workdir}:{env.get('PATH', '')}"
+    env["PX4_SYS_AUTOSTART"] = "10040"      # 10040_sihsim_quadx (built-in 6-DOF SIH quadrotor)
+    env["PX4_ROS2_MIDDLEWARE"] = "none"     # Disable unused uXRCE-DDS/Zenoh overhead
+
+    cmd = [px4_bin, "-d", "-s", "etc/init.d-posix/rcS", "-w", workdir, etc_dir]
+    process = subprocess.Popen(
+        cmd,
+        cwd=build_dir,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    try:
+        # PX4's API/Offboard MAVLink link streams to UDP port 14540 (no conflict with ArduPilot 14550/14560/14570)
+        yield "udpin:127.0.0.1:14540"
+    finally:
+        try:
+            pgid = os.getpgid(process.pid)
+            os.killpg(pgid, signal.SIGTERM)
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            process.wait()
+        except ProcessLookupError:
+            pass
+
+
+@pytest.fixture(scope="module")
+def px4_drone(px4_sitl, tmp_path_factory):
+    """Initializes MAVLinCS connected to PX4 SIH SITL and waits for 3D GPS fix."""
+    setup_logger(logger=default_logger, debug_mode=True, add_timestamp_to_console=True)
+    tlog_file = str(tmp_path_factory.mktemp("logs") / "pytest_px4_sitl.tlog")
+    prev_dialect = getattr(mavutil, "current_dialect", "ardupilotmega")
+
+    print(f"\nConnecting to PX4 SITL at {px4_sitl}...")
+    mav = MAVLinCS(
+        address=px4_sitl,
+        dialect="common",
+        timeout_heartbeat=30,
+        mavlogfile=tlog_file,
+        relative_path_to_cwd=False,
+        pos_rate=10,
+    )
+
+    try:
+        assert mav.wait_gps_3d_fix(timeout=30) is True, "Timeout: No 3D GPS Fix on PX4 SITL"
+
+        # Wait for PX4 EKF2 to publish GLOBAL_POSITION_INT, LOCAL_POSITION_NED, and ATTITUDE
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            gps = mav.position_gps()
+            loc = mav.position_local()
+            ang = mav.angles()
+            if (
+                not math.isnan(gps.lat)
+                and not math.isnan(loc.x)
+                and not math.isnan(ang.yaw)
+            ):
+                break
+            time.sleep(0.2)
+        else:
+            pytest.fail("PX4 SITL EKF2 did not publish global/local position within 30s.")
+
+        yield mav
+    finally:
+        mav.mission_ended = False
+        mav.allow_actions = True
+        mav.close()
+        if prev_dialect and prev_dialect != getattr(mavutil, "current_dialect", None):
+            mavutil.set_dialect(prev_dialect)
+
+
+def test_px4_telemetry_and_modes(px4_drone):
+    """Verifies PX4 autopilot detection, basic telemetry, link health, and flight mode switching."""
+    assert px4_drone.dialect == "common"
+    assert px4_drone.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_PX4
+    assert px4_drone.autopilot_str() == "MAV_AUTOPILOT_PX4"
+    assert px4_drone.vehicle_type_int() == mavutil.mavlink.MAV_TYPE_QUADROTOR
+    assert px4_drone.is_connected() is True
+    assert 0.0 <= px4_drone.last_heartbeat_age() < 3.0
+    assert px4_drone.master.target_system in px4_drone.discovered_systems(max_age=3.0)
+    assert px4_drone.gps_3d_fix() is True
+
+    gps = px4_drone.position_gps()
+    assert not math.isnan(gps.lat) and not math.isnan(gps.lon)
+    loc = px4_drone.position_local()
+    assert not math.isnan(loc.x) and not math.isnan(loc.y) and not math.isnan(loc.z)
+    angles = px4_drone.angles()
+    assert not math.isnan(angles.roll) and not math.isnan(angles.pitch) and not math.isnan(angles.yaw)
+
+    mapping = px4_drone.mode_mapping()
+    assert isinstance(mapping, dict)
+    for expected_mode in ("STABILIZED", "ALTCTL", "POSCTL", "LOITER", "MISSION", "RTL", "LAND", "OFFBOARD"):
+        assert expected_mode in mapping
+
+    # Switch modes by name
+    for target_mode in ("STABILIZED", "ALTCTL", "POSCTL", "LOITER"):
+        assert px4_drone.set_mode(target_mode, timeout_ack=3, timeout_set_mode=4) is True
+        assert px4_drone.mode() == target_mode
+
+    # Switch mode using raw PX4 (base_mode, custom_main_mode, custom_sub_mode) tuple
+    stab_tuple = mapping["STABILIZED"]
+    assert px4_drone.set_mode(stab_tuple, timeout_ack=3, timeout_set_mode=4) is True
+    assert px4_drone.mode() == "STABILIZED"
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    assert px4_drone.mode() == "LOITER"
+
+
+def test_px4_arm_and_disarm(px4_drone):
+    """Verifies arming and disarming on PX4 SITL once preflight checks pass."""
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+
+    # Wait for PX4 EKF2 heading/preflight checks to allow arming
+    deadline = time.monotonic() + 25.0
+    armed = False
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            armed = True
+            break
+        time.sleep(1.0)
+    assert armed is True, "PX4 SITL refused to arm before timeout"
+    assert px4_drone.motors_armed() is True
+    assert px4_drone.motors_disarmed() is False
+
+    time.sleep(0.5)
+    assert px4_drone.disarm(timeout_ack=3, timeout_disarming=5) is True
+    assert px4_drone.motors_disarmed() is True
+    assert px4_drone.motors_armed() is False

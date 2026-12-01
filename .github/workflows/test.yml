@@ -6,7 +6,7 @@ on:
   pull_request:
     branches: [ "main", "dev" ]
   schedule:
-    # Runs tests every Monday at 06:00 UTC against the latest ArduPilot master
+    # Runs tests every Monday at 06:00 UTC against the latest ArduPilot master & PX4 main
     - cron: '0 6 * * 1'
 
 permissions:
@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   test:
+    name: Test ArduPilot SITL & Offline
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -69,6 +70,75 @@ jobs:
             gh cache delete "$cache_id" || true
           done
 
-      - name: Run Pytest Suite
+      - name: Run Pytest Suite (Offline & ArduPilot SITL)
         run: |
-          pytest tests/ -v -s
+          pytest tests/ --ignore=tests/test_07_px4_sitl.py -v -s
+
+  test-px4:
+    name: Test PX4 SITL (SIH)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Fetch latest PX4-Autopilot commit SHA
+        id: px4-sha
+        run: |
+          sha=$(git ls-remote https://github.com/PX4/PX4-Autopilot.git refs/heads/main | awk '{print $1}')
+          echo "sha=${sha}" >> $GITHUB_OUTPUT
+
+      - name: Restore PX4 SITL (SIH) build cache
+        id: cache-px4
+        uses: actions/cache@v4
+        with:
+          path: |
+            tests/PX4-Autopilot/build/px4_sitl_sih/bin
+            tests/PX4-Autopilot/build/px4_sitl_sih/etc
+          key: sitl-px4-sih-main-${{ runner.os }}-${{ steps.px4-sha.outputs.sha }}
+
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-mock pymavlink geopy colorama
+          pip install .
+
+      - name: Install PX4 build dependencies
+        if: steps.cache-px4.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ccache cmake g++ git ninja-build xxd
+          pip install "empy==3.3.4" future jinja2 jsonschema kconfiglib lark lxml numpy packaging pyros-genmsg pyyaml setuptools
+
+      - name: Clone & Build PX4 SITL (SIH)
+        if: steps.cache-px4.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p tests
+          git clone --depth 1 https://github.com/PX4/PX4-Autopilot.git tests/PX4-Autopilot
+          if [ "$(git -C tests/PX4-Autopilot rev-parse HEAD)" != "${{ steps.px4-sha.outputs.sha }}" ]; then
+            git -C tests/PX4-Autopilot fetch --depth 1 origin "${{ steps.px4-sha.outputs.sha }}"
+            git -C tests/PX4-Autopilot checkout --detach "${{ steps.px4-sha.outputs.sha }}"
+          fi
+          make -C tests/PX4-Autopilot px4_sitl_sih
+          strip tests/PX4-Autopilot/build/px4_sitl_sih/bin/px4
+
+      - name: Clean old PX4 caches
+        # Only runs on main/dev pushes (not on external PRs where cache deletion is restricted)
+        if: steps.cache-px4.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for cache_id in $(gh cache list --limit 100 --json id,key --jq '.[] | select(.key | startswith("sitl-px4-")) | .id'); do
+            gh cache delete "$cache_id" || true
+          done
+
+      - name: Run PX4 SITL Pytest Suite
+        run: |
+          pytest tests/test_07_px4_sitl.py -v -s
