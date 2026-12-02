@@ -2289,6 +2289,7 @@ class _FlightControl(_System):
 
         # Wait for correct positioning
         start_time = time.monotonic()
+        seen_takeoff_state = False
         while True:
             if self.mission_ended:
                 self.logger.critical("Mission stopped: stopping wait for takeoff completion")
@@ -2298,6 +2299,14 @@ class _FlightControl(_System):
             if _altitude_reached(relative_alt):
                 self.logger.info("Altitude reached: stopping wait for takeoff completion")
                 return True
+
+            if is_ardupilot and not is_fixed_wing and not goto_sent:
+                ls = self.landed_state(source_system=target_system)
+                if ls == mavutil.mavlink.MAV_LANDED_STATE_TAKEOFF:
+                    seen_takeoff_state = True
+                elif seen_takeoff_state and ls == mavutil.mavlink.MAV_LANDED_STATE_IN_AIR:
+                    self.logger.info("Takeoff completed (EXTENDED_SYS_STATE: TAKEOFF -> IN_AIR)")
+                    return True
 
             if not goto_sent and not is_vtol:
                 if not self.mission_ended and self.allow_actions:

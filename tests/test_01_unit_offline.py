@@ -955,6 +955,45 @@ def test_takeoff_vehicle_types_offline():
     )
     assert ok is False
 
+    # 10. ArduCopter ground takeoff with rangefinder AGL offset: completes on EXTENDED_SYS_STATE TAKEOFF -> IN_AIR
+    mav_rf = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav_rf.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def push(msg):
+            decoded = mav_rf.master.mav.parse_char(msg.pack(ap))
+            mav_rf.master.post_message(decoded)
+            mav_rf.mavthread.push_msg(decoded)
+
+        push(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+            4, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ))
+        push(ap.global_position_int_encode(0, int(48.0 * 1e7), int(2.0 * 1e7), 0, 0, 0, 0, 0, 0))
+        push(ap.extended_sys_state_encode(mavutil.mavlink.MAV_VTOL_STATE_MC, mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG" and m.command == mavutil.mavlink.MAV_CMD_NAV_TAKEOFF:
+                push(ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav_rf.master.source_system, mav_rf.master.source_component,
+                ))
+                # Simulate rangefinder AGL takeoff hovering at 7.5m rel_alt (target was 10m AGL)
+                push(ap.global_position_int_encode(0, int(48.0 * 1e7), int(2.0 * 1e7), 7500, 7500, 0, 0, 0, 0))
+                push(ap.extended_sys_state_encode(mavutil.mavlink.MAV_VTOL_STATE_MC, mavutil.mavlink.MAV_LANDED_STATE_TAKEOFF))
+                def finish_takeoff():
+                    time.sleep(0.08)
+                    push(ap.extended_sys_state_encode(mavutil.mavlink.MAV_VTOL_STATE_MC, mavutil.mavlink.MAV_LANDED_STATE_IN_AIR))
+                import threading
+                threading.Thread(target=finish_takeoff, daemon=True).start()
+
+        mav_rf.set_additional_send_callback(on_send)
+        assert mav_rf.takeoff(altitude=10.0, precision=0.5, timeout_ack=1.0, timeout_takeoff=1.0) is True
+    finally:
+        mav_rf.close()
+
 
 def test_vtol_state_and_transition_offline():
     """Tests vtol_state(), vtol_state_str(), and vtol_transition() offline across ArduPilot and PX4 behaviors."""
