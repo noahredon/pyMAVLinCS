@@ -155,6 +155,7 @@ class _Core:
 
         self.statustext_receiver: StatustextReceiver = StatustextReceiver()
         """STATUSTEXT management object."""
+        self._statustext_msg_id: int = 0
 
         self.timesync_handler: TimesyncHandler = TimesyncHandler(
             master=None,

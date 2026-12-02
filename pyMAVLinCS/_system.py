@@ -668,15 +668,15 @@ class _System(_Core):
 
     def send_statustext(self,
             text: str,
-            severity: int = 7,
+            severity: int = mavutil.mavlink.MAV_SEVERITY_INFO,
             msg_id: int = 0
         ) -> bool:
         """Sends a ``STATUSTEXT`` message (automatically split into chunks when longer than 50 bytes).
 
         Args:
-            text (str): Text message to send.
+            text (str): Text message to send (non-ASCII characters are normalized to ASCII).
             severity (int): ``MAV_SEVERITY`` severity level. Default: ``MAV_SEVERITY_INFO``.
-            msg_id (int): ``STATUSTEXT`` chunk group identifier. Default: ``0``.
+            msg_id (int): **Deprecated**. Chunk group IDs are now assigned automatically.
 
         Returns:
             bool: ``True`` if the ``STATUSTEXT`` was sent, ``False`` otherwise.
@@ -688,22 +688,33 @@ class _System(_Core):
             self.logger.error("Master object is not defined!")
             return False
 
+        if msg_id != 0:
+            self.logger.warning(
+                "msg_id parameter in send_statustext() is deprecated and ignored; chunk IDs are managed automatically"
+            )
+
+        try:
+            encoded = text.encode('ascii')
+        except Exception:
+            encoded = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore')
+
         max_chunk_size = 50
-        chunks = [text[i:i+max_chunk_size] for i in range(0, len(text), max_chunk_size)]
+        chunks = [encoded[i:i+max_chunk_size] for i in range(0, len(encoded), max_chunk_size)] or [b""]
+        if len(chunks) > 1 and len(chunks[-1]) == max_chunk_size:
+            chunks.append(b"")
 
         if len(chunks) > 1:
-            self.logger.warning("Statustext truncated")
+            self._statustext_msg_id = (getattr(self, "_statustext_msg_id", 0) % 65535) + 1
+            effective_msg_id = self._statustext_msg_id
+        else:
+            effective_msg_id = 0
 
-        self.logger.debug("Sending statustext: %s", text)
+        self.logger.debug("Sending statustext (%s chunk(s), id=%s): %s", len(chunks), effective_msg_id, text)
         for i, chunk in enumerate(chunks):
-            try:
-                text_encoded = chunk.ljust(50, '\0').encode('ascii')
-            except Exception:
-                text_encoded = unicodedata.normalize('NFKD', chunk.ljust(50, '\0')).encode('ascii', 'ignore')
             self.master.mav.statustext_send(
                 severity,
-                text_encoded,
-                msg_id,
+                chunk.ljust(max_chunk_size, b'\0'),
+                effective_msg_id,
                 i
             )
             if i == len(chunks) - 1:

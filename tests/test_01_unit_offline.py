@@ -182,6 +182,36 @@ def test_statustext_receiver_chunk_reassembly():
     assert short_receiver._statustexts_by_sysidcompid == {}
 
 
+def test_send_statustext_chunking_and_severity_offline():
+    """Tests send_statustext() default severity (INFO), empty text, auto msg_id, and 50-byte boundary reassembly."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        sent = []
+        mav.set_additional_send_callback(lambda m: sent.append(m))
+
+        # 1. Default severity is MAV_SEVERITY_INFO (6); empty text sends 1 chunk; deprecated msg_id is ignored
+        assert mav.send_statustext("", msg_id=42) is True
+        assert len(sent) == 1
+        assert sent[0].severity == mavutil.mavlink.MAV_SEVERITY_INFO and sent[0].id == 0
+
+        # 2. Multi-chunk exact 100-byte message: auto non-zero msg_id + empty terminal chunk -> round-trips cleanly
+        sent.clear()
+        payload = "A" * 50 + "B" * 50
+        assert mav.send_statustext(payload) is True
+        assert len(sent) == 3
+        assert sent[0].id > 0 and all(m.id == sent[0].id for m in sent)
+
+        receiver = StatustextReceiver()
+        reassembled = None
+        for m in sent:
+            pkt = m.pack(mav.master.mav)
+            decoded = mav.master.mav.decode(bytearray(pkt))
+            reassembled = receiver.parse(decoded)
+        assert reassembled is not None and reassembled.text == payload
+    finally:
+        mav.close()
+
+
 def test_mavlogger_and_setup_logger(tmp_path):
     # 1. Test MavLogger binary .tlog creation and writing (auto-adds .tlog on disk)
     tlog_base = str(tmp_path / "test_flight")
