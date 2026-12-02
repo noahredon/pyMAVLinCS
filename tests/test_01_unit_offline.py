@@ -1821,6 +1821,59 @@ def test_do_reposition_hold_current_offline():
         mav.close()
 
 
+def test_set_home_offline():
+    """Tests set_home() and set_home_current_pos() validation, allow_actions guard, and COMMAND_ACK handling."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        recorded = []
+        ack_result = [mavutil.mavlink.MAV_RESULT_ACCEPTED]
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_INT" and m.command == mavutil.mavlink.MAV_CMD_DO_SET_HOME:
+                recorded.append((m.param1, m.x, m.y, m.z))
+                pkt = ap_mav.command_ack_encode(
+                    m.command, ack_result[0], 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(ap_mav)
+                decoded = mav.master.mav.decode(bytearray(pkt))
+                decoded._timestamp = time.time()
+                mav.mavthread.push_msg(decoded)
+
+        mav.set_additional_send_callback(on_send)
+
+        # Missing or non-finite coordinates are explicitly rejected without sending
+        for bad_args in (
+            (None, 2.35, 100.0),
+            (48.85, None, 100.0),
+            (48.85, 2.35, None),
+            (math.nan, 2.35, 100.0),
+            (48.85, math.inf, 100.0),
+            (True, 2.35, 100.0),
+        ):
+            assert mav.set_home(*bad_args, timeout_ack=1.0) is False
+        assert recorded == []
+
+        # Valid set_home() and set_home_current_pos() wait for COMMAND_ACK
+        assert mav.set_home(48.85, 2.35, 120.5, timeout_ack=1.0) is True
+        assert recorded[-1] == (0.0, int(48.85 * 1e7), int(2.35 * 1e7), 120.5)
+        assert mav.set_home_current_pos(timeout_ack=1.0) is True
+        assert recorded[-1] == (1.0, 0, 0, 0.0)
+
+        # Denied ACK returns False
+        ack_result[0] = mavutil.mavlink.MAV_RESULT_DENIED
+        assert mav.set_home(48.85, 2.35, 120.5, timeout_ack=1.0) is False
+        assert mav.set_home_current_pos(timeout_ack=1.0) is False
+
+        # allow_actions=False blocks both commands
+        mav.allow_actions = False
+        assert mav.set_home(48.85, 2.35, 120.5, timeout_ack=1.0) is False
+        assert mav.set_home_current_pos(timeout_ack=1.0) is False
+    finally:
+        mav.close()
+
+
 def test_parachute_and_landing_gear_offline():
     """Tests release_parachute() and set_landing_gear() offline (input validation, MAVLink params, and ACKs)."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)

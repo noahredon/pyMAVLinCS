@@ -498,53 +498,63 @@ class _FlightControl(_System):
         return home
 
     def set_home(self,
-            latitude: float|None,
-            longitude: float|None,
-            altitude: float|None,
+            latitude: float,
+            longitude: float,
+            altitude: float,
             roll: float|None = None,
             pitch: float|None = None,
             yaw: float|None = None,
-            target_system: int|None = None
+            target_system: int|None = None,
+            **kwargs
         ) -> bool:
         """Sets the vehicle's HOME position using ``MAV_CMD_DO_SET_HOME``.
 
         Args:
-            latitude (float|None): HOME latitude in degrees.
-            longitude (float|None): HOME longitude in degrees.
-            altitude (float|None): HOME altitude (MSL) in meters.
-            roll (float|None): Surface roll in degrees (``[-180, +180]``).
-            pitch (float|None): Surface pitch in degrees (``[-90, +90]``).
-            yaw (float|None): Yaw in degrees (``[-180, +180]``).
+            latitude (float): HOME latitude in degree.
+            longitude (float): HOME longitude in degrees.
+            altitude (float): HOME altitude (MSL) in meters.
+            roll (float|None): Surface roll in degrees (``[-180, +180]``). ``None`` sends ``NaN``.
+            pitch (float|None): Surface pitch in degrees (``[-90, +90]``). ``None`` sends ``NaN``.
+            yaw (float|None): Yaw in degrees (``[-180, +180]``). ``None`` sends ``NaN``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: ``True`` if the command was sent, ``False`` otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Set ``latitude``, ``longitude``, or ``altitude`` to ``None`` to keep the vehicle's current value for that field.
-            - Set ``roll``, ``pitch``, or ``yaw`` to ``None`` to keep the vehicle's current angle.
+            - ``latitude``, ``longitude``, and ``altitude`` must all be finite numbers; use ``set_home_current_pos()``
+              to set HOME to the vehicle's current position.
+            - On **ArduPilot**, ``roll``, ``pitch``, and ``yaw`` are ignored, setting HOME locks it against automatic
+              overwrite on arming, and passing ``(latitude=0, longitude=0)`` is interpreted as "use current location".
         """
         self.logger.debug('Setting HOME..')
+        timeout_ack = kwargs.get('timeout_ack', 2)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Impossible to set HOME")
+            return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Impossible to set HOME")
             return False
         if self.master is None:
             self.logger.error("Master object is not defined!")
             return False
 
+        for label, val in (("latitude", latitude), ("longitude", longitude), ("altitude", altitude)):
+            if val is None or isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                self.logger.error(
+                    "Invalid or missing %s for set_home: %s (must be a finite number; use set_home_current_pos() for current location)",
+                    label,
+                    val,
+                )
+                return False
+
         if target_system is None:
             target_system = self.master.target_system
 
-        if latitude is None:
-            latitude = 2147483647 # INT32_MAX
-        else:
-            latitude = int(latitude * 1e7)
-        if longitude is None:
-            longitude = 2147483647 # INT32_MAX
-        else:
-            longitude = int(longitude * 1e7)
-        if altitude is None:
-            altitude = math.nan
+        lat_int = int(round(latitude * 1e7))
+        lon_int = int(round(longitude * 1e7))
+        alt_float = float(altitude)
 
         if roll is None:
             roll = math.nan
@@ -568,26 +578,51 @@ class _FlightControl(_System):
             roll, # param2 (Roll)
             pitch, # param3 (Pitch)
             yaw, # param4 (Yaw)
-            latitude, # x
-            longitude, # y
-            altitude # z
+            lat_int, # x
+            lon_int, # y
+            alt_float # z
         )
 
-        self.logger.info("HOME set")
-        return True
+        accepted = self.wait_command_ack(
+            command=mavutil.mavlink.MAV_CMD_DO_SET_HOME,
+            source_system=target_system,
+            timeout=timeout_ack
+        )
+        if accepted:
+            self.logger.info("HOME set")
+        elif accepted is None:
+            if self.mission_ended:
+                self.logger.critical("End of mission")
+            else:
+                self.logger.critical("Set HOME timed out")
+        else:
+            self.logger.error("Set HOME failed or denied")
+        return bool(accepted)
 
-    def set_home_current_pos(self, target_system: int|None = None) -> bool:
+    def set_home_current_pos(self,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
         """Sets the HOME position to the vehicle's current location using ``MAV_CMD_DO_SET_HOME``.
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
-            bool: ``True`` if the command was sent, ``False`` otherwise.
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
+
+        Note:
+            On **ArduPilot**, this locks the HOME location against automatic overwrite on arming and requires a valid
+            EKF/GPS position (returns ``False`` if unavailable).
         """
         self.logger.debug('Setting HOME..')
+        timeout_ack = kwargs.get('timeout_ack', 2)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Impossible to set HOME")
+            return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Impossible to set HOME")
             return False
         if self.master is None:
             self.logger.error("Master object is not defined!")
@@ -612,8 +647,21 @@ class _FlightControl(_System):
             0 # z
         )
 
-        self.logger.info("HOME set")
-        return True
+        accepted = self.wait_command_ack(
+            command=mavutil.mavlink.MAV_CMD_DO_SET_HOME,
+            source_system=target_system,
+            timeout=timeout_ack
+        )
+        if accepted:
+            self.logger.info("HOME set")
+        elif accepted is None:
+            if self.mission_ended:
+                self.logger.critical("End of mission")
+            else:
+                self.logger.critical("Set HOME timed out")
+        else:
+            self.logger.error("Set HOME failed or denied")
+        return bool(accepted)
 
     def set_ekf_origin(self,
             latitude: float,
