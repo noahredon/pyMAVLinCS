@@ -2101,6 +2101,10 @@ class _FlightControl(_System):
               (or arm right after if calling with ``timeout_takeoff=0``).
             - On VTOL / QuadPlane (ArduPlane), vertical takeoff in ``GUIDED`` mode requires the vehicle to be
               armed beforehand; ``pitch`` is ignored during vertical VTOL climb.
+              ``altitude`` is interpreted as an offset above the vehicle's current position, not above HOME.
+            - On **ArduCopter** with an active downward rangefinder configured as terrain source
+              (``TERRAIN_FROM_RANGEFINDER``) and ``altitude`` within rangefinder range, ArduPilot interprets
+              ``altitude`` as AGL above the rangefinder rather than above HOME.
         """
         self.logger.debug("Starting takeoff..")
         precision = kwargs.get('precision', 1)
@@ -2136,6 +2140,7 @@ class _FlightControl(_System):
         is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system)
 
         goto_sent = False
+        target_rel_alt = float(altitude)
 
         if is_ardupilot and is_fixed_wing:
             if update_tkoff_params:
@@ -2233,6 +2238,12 @@ class _FlightControl(_System):
                 goto_sent = True
 
             else:
+                if is_ardupilot and is_vtol:
+                    # QuadPlane::do_user_takeoff() offsets upward from current_loc rather than HOME
+                    start_rel_alt = self.position_gps(source_system=target_system).relative_alt
+                    if not math.isnan(start_rel_alt):
+                        target_rel_alt = start_rel_alt + float(altitude)
+
                 effective_pitch = 0 if (is_ardupilot and is_vtol) else pitch
                 self.logger.info("Sending takeoff request to %s: (alt, pitch): (%s, %s)..", target_system, altitude, effective_pitch)
                 self.master.mav.command_long_send(
@@ -2264,8 +2275,8 @@ class _FlightControl(_System):
 
         def _altitude_reached(rel_alt: float) -> bool:
             if is_ardupilot and is_fixed_wing:
-                return rel_alt >= altitude - precision
-            return abs(rel_alt - altitude) < precision
+                return rel_alt >= target_rel_alt - precision
+            return abs(rel_alt - target_rel_alt) < precision
 
         _, _, relative_alt, _ = self.position_gps(source_system=target_system)
         if _altitude_reached(relative_alt):

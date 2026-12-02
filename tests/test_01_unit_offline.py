@@ -782,6 +782,7 @@ def test_takeoff_vehicle_types_offline():
         final_rel_alt: float,
         accept_tkoff_alt: bool = True,
         update_tkoff_params: bool = False,
+        start_rel_alt: float|None = None,
     ):
         mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
         try:
@@ -815,7 +816,8 @@ def test_takeoff_vehicle_types_offline():
             # Initial heartbeat in STABILIZE (0 for Copter, 2 for Plane/VTOL) so mode switch is also verified
             init_mode = 0 if mav_type == mavutil.mavlink.MAV_TYPE_QUADROTOR else 2
             send_hb(init_mode)
-            send_gps(0.0 if landed_state == mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND else 10.0)
+            init_alt = start_rel_alt if start_rel_alt is not None else (0.0 if landed_state == mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND else 10.0)
+            send_gps(init_alt)
             inject(ap_mav.extended_sys_state_encode(vtol_state, landed_state))
 
             def on_gcs_send(m):
@@ -883,6 +885,13 @@ def test_takeoff_vehicle_types_offline():
         (mavutil.mavlink.MAV_CMD_DO_SET_MODE, float(mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), 15.0, 0.0),
         (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0.0, 0.0, 20.0),
     ]
+
+    # 3b. QuadPlane on ground with non-zero start_rel_alt (5m above HOME): climbs by +15m to 20m rel_alt
+    ok, mode, cmds, params, gotos = run_takeoff_case(
+        mavutil.mavlink.MAV_TYPE_VTOL_QUADROTOR, mavutil.mavlink.MAV_VTOL_STATE_MC,
+        mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND, altitude=15.0, pitch=0.0, final_rel_alt=20.0, start_rel_alt=5.0
+    )
+    assert ok is True and mode == "GUIDED" and cmds[-1] == (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0.0, 0.0, 15.0)
 
     # 4. QuadPlane reporting MAV_TYPE_FIXED_WING (Q_MAV_TYPE=0) + vtol_state=MC -> detected as VTOL -> GUIDED + NAV_TAKEOFF
     ok, mode, cmds, params, gotos = run_takeoff_case(
