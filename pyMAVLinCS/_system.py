@@ -1072,7 +1072,11 @@ class _System(_Core):
                 return False
             time.sleep(0.05)
 
-    def wait_for_home(self, source_system: int|None = None, timeout: float|None = None) -> mavtypes.HomePosition:
+    def wait_for_home(self,
+            source_system: int|None = None,
+            timeout: float|None = None,
+            **kwargs
+        ) -> mavtypes.HomePosition:
         """Waits to receive a ``HOME_POSITION`` message.
 
         Args:
@@ -1089,8 +1093,10 @@ class _System(_Core):
             All returned values are ``NaN`` if ``mission_ended`` is ``True`` or no ``HOME_POSITION`` is received before ``timeout``.
         """
         mono_start_time = time.monotonic()
-        mono_threshold = mono_start_time - 0.01 # Small 10 ms tolerance
-        wall_threshold = time.time() - 0.01
+        min_mono_ts = kwargs.get("_min_mono_ts", None)
+        min_wall_ts = kwargs.get("_min_wall_ts", None)
+        mono_threshold = (min_mono_ts - 0.01) if min_mono_ts is not None else (mono_start_time - 0.01)
+        wall_threshold = (min_wall_ts - 0.01) if min_wall_ts is not None else (time.time() - 0.01)
 
         if timeout == 0: # No result desired
             self.logger.warning("Zero timeout: not waiting for HOME")

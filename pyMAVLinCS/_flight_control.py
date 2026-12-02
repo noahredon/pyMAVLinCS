@@ -519,7 +519,9 @@ class _FlightControl(_System):
                 - altitude_home (float): HOME altitude (MSL) in meters.
 
         Note:
-            All returned values are ``NaN`` if no ``HOME_POSITION`` has been received.
+            - All returned values are ``NaN`` if no ``HOME_POSITION`` has been received.
+            - Freshness is measured from before sending ``MAV_CMD_REQUEST_MESSAGE`` so ``HOME_POSITION`` packets
+              that ArduPilot transmits immediately prior to ``COMMAND_ACK`` are not missed on higher-latency links.
         """
         self.logger.info("Requesting HOME..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -534,6 +536,8 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
+        t_mono_before = time.monotonic()
+        t_wall_before = time.time()
         self.master.mav.command_long_send(
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
@@ -556,7 +560,9 @@ class _FlightControl(_System):
 
         home = self.wait_for_home(
             source_system=target_system,
-            timeout=timeout_home_reception
+            timeout=timeout_home_reception,
+            _min_mono_ts=t_mono_before,
+            _min_wall_ts=t_wall_before,
         )
         if math.isnan(home.latitude_home) or math.isnan(home.longitude_home) or math.isnan(home.altitude_home):
             self.logger.critical("Unable to receive HOME")

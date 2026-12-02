@@ -2070,6 +2070,50 @@ def test_set_home_offline():
         mav.close()
 
 
+def test_request_home_race_and_sysid_parsing_offline():
+    """Tests request_home_position() when HOME_POSITION arrives >10ms before COMMAND_ACK, and sysid_to_request_home tuple/bool handling."""
+    mav = MAVLinCS(
+        address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None,
+        sysid_to_request_home=(1, 2, True),
+    )
+    try:
+        assert mav._sysid_to_request_home == {1, 2}
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def push(msg):
+            decoded = mav.master.mav.parse_char(msg.pack(ap))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG" and m.command == mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE:
+                # ArduPilot sends HOME_POSITION first, then COMMAND_ACK (simulate 40ms link gap)
+                push(ap.home_position_encode(
+                    int(48.85 * 1e7), int(2.35 * 1e7), 120000,
+                    0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0,
+                ))
+                time.sleep(0.04)
+                push(ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+
+        mav.set_additional_send_callback(on_send)
+        home = mav.request_home_position(timeout_ack=1.0, timeout_home_reception=0.2)
+        assert math.isclose(home.latitude_home, 48.85, abs_tol=1e-5)
+        assert math.isclose(home.longitude_home, 2.35, abs_tol=1e-5)
+        assert math.isclose(home.altitude_home, 120.0, abs_tol=1e-3)
+    finally:
+        mav.close()
+
+    mav_bool = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None, sysid_to_request_home=True)
+    try:
+        assert mav_bool._sysid_to_request_home == set()
+    finally:
+        mav_bool.close()
+
+
 def test_do_follow_offline():
     """Tests do_follow() omits raw SCALED_IMU acceleration (bit 2) and exits cleanly on mission_ended."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)

@@ -411,11 +411,11 @@ class _Core:
 
             self._sysid_to_request_home.clear()
             sysid_to_request_home = self.data_init.get("sysid_to_request_home", None)
-            if isinstance(sysid_to_request_home, int):
+            if isinstance(sysid_to_request_home, int) and not isinstance(sysid_to_request_home, bool):
                 self._sysid_to_request_home.add(sysid_to_request_home)
-            elif isinstance(sysid_to_request_home, (list, set)):
+            elif isinstance(sysid_to_request_home, (list, set, tuple)):
                 for sysid in sysid_to_request_home:
-                    if isinstance(sysid, int):
+                    if isinstance(sysid, int) and not isinstance(sysid, bool):
                         self._sysid_to_request_home.add(sysid)
                     else:
                         self.logger.warning("Wrong sysid to request home : %s", sysid)
