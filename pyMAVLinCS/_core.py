@@ -1277,20 +1277,21 @@ class _Core:
 
         Returns:
             mavtypes.Wind:
-                - direction (float): Wind direction (that wind is coming from) in degrees.
+                - direction (float): Wind direction (that wind is coming from) in degrees, normalized to ``[0, 360)`` (``0`` = North, ``90`` = East).
                 - speed (float): Horizontal wind speed in ground plane in m/s.
                 - speed_z (float): Vertical wind speed in m/s.
 
         Note:
-            All returned values are ``NaN`` if no ``WIND`` message has been received.
+            - All returned values are ``NaN`` if no ``WIND`` message has been received.
         """
         m = self.get_msg(
             msg_type="WIND",
             source_system=source_system
         )
         if m:
+            raw_dir = float(m.direction)
             return mavtypes.Wind(
-                direction=float(m.direction),
+                direction=(raw_dir % 360.0) if not math.isnan(raw_dir) else math.nan,
                 speed=float(m.speed),
                 speed_z=float(m.speed_z)
             )
@@ -1664,14 +1665,15 @@ class _Core:
             int|float: Remaining battery percentage (``0``-``100``).
 
         Note:
-            Returns ``NaN`` if no ``SYS_STATUS`` message has been received.
+            Returns ``NaN`` if no ``SYS_STATUS`` message has been received or if the flight controller reports
+            ``-1`` (remaining capacity unknown).
         """
         m = self.get_msg(
             msg_type="SYS_STATUS",
             source_system=source_system
         )
         if m:
-            return m.battery_remaining
+            return int(m.battery_remaining) if m.battery_remaining != -1 else math.nan
         return math.nan
 
     def battery_voltage(self, source_system: int|None = None) -> float:
@@ -1712,7 +1714,7 @@ class _Core:
         )
         if m is None:
             return None
-        return bool(m.fix_type>=3 and m.lat != 0)
+        return bool(m.fix_type >= 3 and (m.lat != 0 or m.lon != 0))
 
     def airspeed_healthy(self, source_system: int|None = None) -> bool|None:
         """Airspeed / differential-pressure (Pitot) sensor health.
@@ -2141,6 +2143,8 @@ class _Core:
         Note:
             - Each boolean field is ``True`` if the sensor is present and healthy, ``False`` if present and unhealthy,
               or ``None`` if not present on the vehicle (or if no ``SYS_STATUS`` message has been received).
+            - For ``prearm_check``, also returns ``None`` when pre-arm checks are disabled
+              (``onboard_control_sensors_enabled`` bit cleared, e.g., ``ARMING_CHECK = 0`` on ArduPilot).
         """
         m = self.get_msg(msg_type="SYS_STATUS", source_system=source_system)
         if m is None:
@@ -2163,8 +2167,8 @@ class _Core:
         enabled = int(m.onboard_control_sensors_enabled)
         health = int(m.onboard_control_sensors_health)
 
-        def _check(bit: int) -> bool|None:
-            if not (present & bit):
+        def _check(bit: int, require_enabled: bool = False) -> bool|None:
+            if not (present & bit) or (require_enabled and not (enabled & bit)):
                 return None
             return bool(health & bit)
 
@@ -2177,7 +2181,7 @@ class _Core:
             gps=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS),
             rc_receiver=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_RC_RECEIVER),
             battery=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_BATTERY),
-            prearm_check=_check(mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK),
+            prearm_check=_check(mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK, require_enabled=True),
             present_flags=present,
             enabled_flags=enabled,
             health_flags=health,

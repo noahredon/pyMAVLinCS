@@ -2936,6 +2936,23 @@ def test_sensor_and_preflight_diagnostics_offline(tmp_path):
         assert sh.airspeed is None and sh.rc_receiver is None
         assert sh.present_flags == present_bits and sh.health_flags == health_bits
 
+        # Telemetry edge cases: battery_percentage=-1 -> NaN, ARMING_CHECK=0 -> prearm_check=None, equator gps_3d_fix, wind [0, 360)
+        inject(ap.sys_status_encode(
+            present_bits, present_bits & ~mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK,
+            health_bits & ~mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK,
+            500, 16200, -1, -1, 0, 0, 0, 0, 0, 0
+        ))
+        assert math.isnan(mav.battery_percentage())
+        assert mav.sensor_health().prearm_check is None
+
+        inject(ap.gps_raw_int_encode(0, 3, 0, int(2.3 * 1e7), 50000, 100, 100, 0, 0, 10))
+        assert mav.gps_3d_fix() is True
+
+        inject(ap.wind_encode(-90.0, 5.5, 0.2))
+        assert math.isclose(mav.wind().direction, 270.0)
+        inject(ap.wind_encode(360.0, 5.5, 0.2))
+        assert math.isclose(mav.wind().direction, 0.0)
+
         # 5. rangefinder(): DISTANCE_SENSOR then newer RANGEFINDER
         t0 = time.time()
         inject(ap.distance_sensor_encode(

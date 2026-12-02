@@ -81,7 +81,7 @@ class VfrHud(NamedTuple):
 class Wind(NamedTuple):
     """Wind speed and direction estimate from ``WIND``."""
     direction: float
-    """Wind direction (direction wind is coming from) in degrees."""
+    """Wind direction (direction wind is coming from) in degrees, normalized to ``[0, 360)`` (``0`` = North, ``90`` = East)."""
     speed: float
     """Horizontal wind speed in the ground plane in m/s."""
     speed_z: float
