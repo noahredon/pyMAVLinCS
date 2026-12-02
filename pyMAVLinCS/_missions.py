@@ -1320,6 +1320,8 @@ class _Missions(_FlightControl):
           outside a waypoint leg) and ``force=True``, falls back to ``BRAKE`` mode to hold position immediately.
         - **ArduPlane (Fixed-Wing / VTOL)**: Switches to ``LOITER`` mode (or ``QLOITER`` when a VTOL / QuadPlane is
           currently hovering in ``MAV_VTOL_STATE_MC``), since ArduPlane does not implement ``MAV_CMD_DO_PAUSE_CONTINUE``.
+        - **ArduPilot Rover / Boat**: Switches to ``HOLD`` mode, since Rover does not implement
+          ``MAV_CMD_DO_PAUSE_CONTINUE`` or ``BRAKE``.
         - **PX4**: Switches to ``LOITER`` (``AUTO.LOITER`` / Hold) mode, since PX4 ``Commander``/``Navigator`` do not
           implement ``MAV_CMD_DO_PAUSE_CONTINUE``.
 
@@ -1359,6 +1361,17 @@ class _Missions(_FlightControl):
         is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
         is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system=target_system)
+        is_rover = (self.vehicle_type_int(source_system=target_system) in self._ROVER_MAV_TYPES)
+
+        # ArduPilot Rover / Boat does not implement DO_PAUSE_CONTINUE or BRAKE: pause via HOLD mode
+        if is_ardupilot and is_rover:
+            self.logger.info("Pausing ArduPilot Rover/Boat mission via HOLD mode..")
+            return self.set_mode(
+                mode="HOLD",
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+                timeout_set_mode=timeout_set_mode,
+            )
 
         # ArduPlane (Fixed-Wing & QuadPlane) does not implement MAV_CMD_DO_PAUSE_CONTINUE:
         # pause directly by switching to QLOITER (when VTOL in MC hover) or LOITER (fixed-wing).
@@ -1435,8 +1448,8 @@ class _Missions(_FlightControl):
         - **ArduCopter**: If currently in ``AUTO`` mode, sends ``MAV_CMD_DO_PAUSE_CONTINUE`` to
           resume along the paused waypoint leg. Otherwise (e.g., paused in ``BRAKE``, ``LOITER``, or ``GUIDED``),
           switches back to ``AUTO`` mode.
-        - **ArduPlane (Fixed-Wing / VTOL)**: Switches back to ``AUTO`` mode, resuming from the active waypoint
-          (requires ``MIS_AUTORESET = 0``, the ArduPlane default).
+        - **ArduPlane (Fixed-Wing / VTOL) & Rover / Boat**: Switches back to ``AUTO`` mode, resuming from the active
+          waypoint (requires ``MIS_AUTORESET = 0`` / ``MIS_RESTART = 0``, the ArduPilot default).
         - **PX4**: Switches back to ``MISSION`` (``AUTO.MISSION``) mode.
 
         Args:
@@ -1473,10 +1486,11 @@ class _Missions(_FlightControl):
         is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
         is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system=target_system)
+        is_rover = (self.vehicle_type_int(source_system=target_system) in self._ROVER_MAV_TYPES)
         current_mode = self.mode(source_system=target_system)
 
-        # ArduPlane (Fixed-Wing & QuadPlane): always resume by entering AUTO mode
-        if is_ardupilot and (is_fixed_wing or is_vtol):
+        # ArduPlane (Fixed-Wing & QuadPlane) and Rover/Boat: always resume by entering AUTO mode
+        if is_ardupilot and (is_fixed_wing or is_vtol or is_rover):
             return self.set_mode(
                 mode="AUTO",
                 target_system=target_system,

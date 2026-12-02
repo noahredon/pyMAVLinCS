@@ -3717,6 +3717,60 @@ def test_command_target_component_ack_and_confirmation_offline():
         mav.close()
 
 
+def test_rover_and_boat_commands_offline():
+    """Tests pause_mission(), resume_mission(), loiter_here(), change_speed(), and land() on ArduPilot Rover/Boat."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        sent_cmds = []
+
+        def inject(msg):
+            decoded = mav.master.mav.parse_char(msg.pack(ap))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        def send_hb(mode_id, mav_type=mavutil.mavlink.MAV_TYPE_GROUND_ROVER):
+            inject(ap.heartbeat_encode(
+                mav_type, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode_id, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent_cmds.append((m.command, m.param1, m.param2))
+                if m.command == mavutil.mavlink.MAV_CMD_DO_SET_MODE:
+                    send_hb(int(m.param2))
+                inject(ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+
+        mav.set_additional_send_callback(on_send)
+        send_hb(10)  # AUTO
+
+        # pause_mission() and loiter_here() switch to HOLD (4); resume_mission() switches to AUTO (10)
+        assert mav.pause_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert mav.mode() == "HOLD"
+        assert mav.resume_mission(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert mav.mode() == "AUTO"
+        assert mav.loiter_here(timeout_ack=1.0) is True
+        assert mav.mode() == "HOLD"
+
+        # change_speed() rejects climb/descent and speed <= 0; accepts positive groundspeed
+        assert mav.change_speed(2.0, speed_type=mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, timeout_ack=1.0) is False
+        assert mav.change_speed(-1.0, timeout_ack=1.0) is False
+        assert mav.change_speed(3.5, timeout_ack=1.0) is True
+        assert sent_cmds[-1] == (mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, float(mavutil.mavlink.SPEED_TYPE_GROUNDSPEED), 3.5)
+
+        # land() cleanly rejected on Rover and Boat
+        assert mav.land(timeout_ack=1.0) is False
+        send_hb(10, mav_type=mavutil.mavlink.MAV_TYPE_SURFACE_BOAT)
+        assert mav.land(timeout_ack=1.0) is False
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False

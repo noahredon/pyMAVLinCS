@@ -1348,7 +1348,9 @@ class _FlightControl(_System):
             bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            On ArduPlane, the vehicle must be in ``GUIDED`` or ``AUTO`` mode for this command to be accepted.
+            - On **ArduPlane**, the vehicle must be in ``GUIDED`` or ``AUTO`` mode for this command to be accepted.
+            - On **ArduPilot Rover / Boat**, ``speed`` must be strictly positive (``> 0``), ``throttle`` is ignored,
+              and ``SPEED_TYPE_CLIMB_SPEED`` / ``SPEED_TYPE_DESCENT_SPEED`` are not supported.
         """
         self.logger.debug("Sending DO_CHANGE_SPEED..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1383,7 +1385,9 @@ class _FlightControl(_System):
             target_system = self.master.target_system
 
         is_on_ardupilot = bool(self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
-        is_copter = bool(self.vehicle_type_int(source_system=target_system) in self._COPTER_MAV_TYPES)
+        vtype = self.vehicle_type_int(source_system=target_system)
+        is_copter = bool(vtype in self._COPTER_MAV_TYPES)
+        is_rover = bool(vtype in self._ROVER_MAV_TYPES)
 
         if is_on_ardupilot and is_copter:
             if throttle != -1.0:
@@ -1391,6 +1395,17 @@ class _FlightControl(_System):
                 throttle = -1.0
             if speed <= 0:
                 self.logger.error("On ArduCopter, target speed must be strictly positive (got %s)", speed)
+                return False
+
+        if is_on_ardupilot and is_rover:
+            if speed_type in (mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, mavutil.mavlink.SPEED_TYPE_DESCENT_SPEED):
+                self.logger.error("CLIMB_SPEED and DESCENT_SPEED are not supported on ArduPilot Rover/Boat")
+                return False
+            if throttle != -1.0:
+                self.logger.warning("Throttle parameter (param3) is ignored on ArduPilot Rover/Boat")
+                throttle = -1.0
+            if speed <= 0:
+                self.logger.error("On ArduPilot Rover/Boat, target speed must be strictly positive (got %s)", speed)
                 return False
 
         # On ArduPlane, SPEED_TYPE_GROUNDSPEED does not ignore speed=-1.0 before checking throttle;
@@ -1452,7 +1467,9 @@ class _FlightControl(_System):
             bool: True if the loiter command was accepted by the flight controller, False otherwise.
 
         Note:
-            - On ArduPlane, specifying ``ccw=True`` with ``radius=0.0`` will not change orbit direction.
+            - On **ArduPlane**, specifying ``ccw=True`` with ``radius=0.0`` will not change orbit direction.
+            - On **ArduPilot Rover / Boat**, default ``loiter_here()`` switches to ``HOLD`` mode (Rover does not
+              implement ``MAV_CMD_NAV_LOITER_UNLIM``).
         """
         self.logger.info("Commanding loiter at current position (radius=%s, ccw=%s, alt=%s)..", radius, ccw, altitude)
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1477,8 +1494,16 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        # Default hold: MAV_CMD_NAV_LOITER_UNLIM
+        # Default hold: HOLD mode on ArduPilot Rover/Boat, else MAV_CMD_NAV_LOITER_UNLIM
         if radius == 0.0 and not ccw and not has_alt:
+            is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+            if is_ardupilot and self.vehicle_type_int(source_system=target_system) in self._ROVER_MAV_TYPES:
+                self.logger.info("Holding ArduPilot Rover/Boat position via HOLD mode..")
+                return self.set_mode(
+                    mode="HOLD",
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                )
             self.master.mav.command_long_send(
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
@@ -2326,6 +2351,8 @@ class _FlightControl(_System):
               waiting for disarm will time out unless handled accordingly.
             - On VTOL / QuadPlane, if you prefer to execute a planned mission landing (e.g., ``NAV_VTOL_LAND``)
               instead of vertical ``QLAND`` at the current position, call ``do_land_start()`` directly.
+            - Not supported on **Rover / Boat** vehicles (returns ``False``; use ``loiter_here()`` or
+              ``set_mode("HOLD")`` to stop).
         """
         self.logger.info("Landing..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -2346,6 +2373,9 @@ class _FlightControl(_System):
 
         if self.autopilot_int(source_system=target_system) != mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
             self.logger.error("Landing not implemented outside ArduPilot")
+            return False
+        if self.vehicle_type_int(source_system=target_system) in self._ROVER_MAV_TYPES:
+            self.logger.error("Landing is not supported on Rover/Boat vehicles (use loiter_here() or set_mode('HOLD') instead)")
             return False
 
         is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system)
