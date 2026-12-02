@@ -1874,6 +1874,57 @@ def test_set_home_offline():
         mav.close()
 
 
+def test_do_follow_offline():
+    """Tests do_follow() omits raw SCALED_IMU acceleration (bit 2) and exits cleanly on mission_ended."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        follower_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        leader_mav = mavutil.mavlink.MAVLink(None, srcSystem=2, srcComponent=1)
+
+        def inject(src_mav, msg):
+            decoded = mav.master.mav.parse_char(msg.pack(src_mav))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        inject(follower_mav, follower_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 4, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ))
+        inject(leader_mav, leader_mav.global_position_int_encode(0, int(48.85 * 1e7), int(2.35 * 1e7), 50000, 10000, 100, -50, 0, 0))
+        inject(leader_mav, leader_mav.scaled_imu_encode(0, 0, 0, -1000, 0, 0, 0, 0, 0, 0))
+
+        follow_msgs = []
+        mode_cmds = []
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                src = leader_mav if m.target_system == 2 else follower_mav
+                if m.command == mavutil.mavlink.MAV_CMD_DO_SET_MODE:
+                    mode_cmds.append(int(m.param2))
+                    inject(follower_mav, follower_mav.heartbeat_encode(
+                        mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                        mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, int(m.param2), mavutil.mavlink.MAV_STATE_ACTIVE,
+                    ))
+                inject(src, src.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+            elif m.get_type() == "FOLLOW_TARGET":
+                follow_msgs.append(m)
+                mav.mission_ended = True
+
+        mav.set_additional_send_callback(on_send)
+        mav.do_follow(target_system=2)
+
+        assert len(follow_msgs) == 1
+        assert follow_msgs[0].est_capabilities == (1 | 2)
+        assert list(follow_msgs[0].acc) == [0.0, 0.0, 0.0]
+        assert mode_cmds == [23]  # FOLLOW only, no dead GUIDED switch on mission_ended
+    finally:
+        mav.close()
+
+
 def test_parachute_and_landing_gear_offline():
     """Tests release_parachute() and set_landing_gear() offline (input validation, MAVLink params, and ACKs)."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)

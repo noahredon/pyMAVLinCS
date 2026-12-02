@@ -2450,6 +2450,10 @@ class _FlightControl(_System):
 
         Args:
             target_system (int): MAVLink ID of the vehicle to follow.
+
+        Note:
+            Takes off to 5 m and then delegates to ``do_follow()`` (requires ``FOLL_ENABLE = 1`` and
+            ``FOLL_SYSID = 0`` or the GCS ``source_system`` on the follower; see ``do_follow()``).
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to follow")
@@ -2474,6 +2478,15 @@ class _FlightControl(_System):
 
         Args:
             target_system (int): MAVLink ID of the vehicle to follow.
+
+        Note:
+            - Supported on **ArduPilot** only (requires ``FOLL_ENABLE = 1`` on the follower).
+            - Set ``FOLL_SYSID = 0`` (accept first sender) or to this GCS's ``source_system`` on the follower.
+            - Acceleration is intentionally left unset since ``SCALED_IMU`` contains body-frame specific force
+              (including gravity) rather than NED linear acceleration.
+            - Blocks until ``mission_ended`` is ``True``, ``allow_actions`` becomes ``False``, or the vehicle
+              leaves ``FOLLOW`` mode. Exiting via ``mission_ended`` or ``allow_actions`` does not send a mode
+              change (switch mode explicitly afterwards if needed, e.g. ``set_mode("GUIDED")`` or ``land()``).
         """
         self.logger.debug("Following..")
         if self.mission_ended:
@@ -2539,7 +2552,6 @@ class _FlightControl(_System):
         while True:
             if self.mission_ended or not self.allow_actions:
                 self.logger.critical("Mission stopped: follow stopped")
-                self.set_mode(mode="GUIDED")
                 return
             if self.custom_mode() != mode_id:
                 self.logger.error("Mode != FOLLOW: follow stopped")
@@ -2563,32 +2575,6 @@ class _FlightControl(_System):
             vz = global_position_int.vz / 100
 
             est_capabilities = 1 | 2
-
-            scaled_imu = self.get_msg(
-                msg_type="SCALED_IMU",
-                source_system=target_system,
-                max_age=0.5
-            )
-            if scaled_imu is None:
-                scaled_imu = self.get_msg(
-                    msg_type="SCALED_IMU2",
-                    source_system=target_system,
-                    max_age=0.5
-                )
-            if scaled_imu is None:
-                scaled_imu = self.get_msg(
-                    msg_type="SCALED_IMU3",
-                    source_system=target_system,
-                    max_age=0.5
-                )
-
-            if scaled_imu:
-                xacc = scaled_imu.xacc / 1000.0 * 9.80665
-                yacc = scaled_imu.yacc / 1000.0 * 9.80665
-                zacc = scaled_imu.zacc / 1000.0 * 9.80665
-                est_capabilities |= 4
-            else:
-                xacc, yacc, zacc = 0, 0, 0
 
             attitude_quaternion = self.get_msg(
                 msg_type="ATTITUDE_QUATERNION",
@@ -2621,7 +2607,7 @@ class _FlightControl(_System):
                 lon, # Longitude (WGS84) (degE7)
                 alt, # Altitude (MSL) (m)
                 [vx, vy, vz], # vel (m/s)
-                [xacc, yacc, zacc], # acc (m/s²)
+                [0, 0, 0], # acc (unused)
                 [q1, q2, q3, q4], # attitude_q
                 [rollspeed, pitchspeed, yawspeed], # rates
                 [0, 0, 0], # position cov
