@@ -1803,8 +1803,11 @@ class _Core:
                 - time_remaining (int|float): Estimated remaining battery time in seconds.
 
         Note:
-            Unavailable fields default to ``NaN`` (and ``cell_voltages`` to ``()``).
-            Use ``set_msg_rate("BATTERY_STATUS", rate)`` if your flight controller does not stream ``BATTERY_STATUS`` by default.
+            - Unavailable fields default to ``NaN`` (and ``cell_voltages`` to ``()``).
+            - Use ``set_msg_rate("BATTERY_STATUS", rate)`` if your flight controller does not stream ``BATTERY_STATUS`` by default.
+            - When per-cell measurements are unavailable, both **ArduPilot** and **PX4** place total pack voltage in
+              ``voltages`` (splitting packs above ``65.534 V`` across ``65534 mV`` chunks). ``voltage`` is computed by
+              summing all non-``65535`` entries, and ``cell_voltages`` reflects those reported entries.
         """
         m_bat = self.get_msg(msg_type="BATTERY_STATUS", source_system=source_system)
         m_sys = self.get_msg(msg_type="SYS_STATUS", source_system=source_system)
@@ -1830,10 +1833,10 @@ class _Core:
         if m_bat is not None:
             raw_cells = list(getattr(m_bat, "voltages", ()))
             for mv in raw_cells:
-                if mv not in (65534, 65535):
+                if mv != 65535:
                     cell_voltages.append(mv / 1000.0)
             for mv in getattr(m_bat, "voltages_ext", ()):
-                if mv not in (0, 65534, 65535):
+                if mv not in (0, 65535):
                     cell_voltages.append(mv / 1000.0)
             if cell_voltages:
                 voltage = sum(cell_voltages)

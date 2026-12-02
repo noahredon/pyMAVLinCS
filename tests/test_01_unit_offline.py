@@ -2765,6 +2765,15 @@ def test_sensor_and_preflight_diagnostics_offline(tmp_path):
         assert math.isclose(b_full.temperature, 32.5)
         assert b_full.time_remaining == 640
 
+        # High-voltage pack (> 65.534 V) encoded with 65534 mV chunks (ArduPilot & PX4)
+        hv_voltages = [65534, 6466] + [65535] * 8
+        inject(ap.battery_status_encode(
+            0, 0, 0, 32767, hv_voltages, -1, -1, -1, -1,
+            time_remaining=0, charge_state=0, voltages_ext=[0, 0, 0, 0], mode=0, fault_bitmask=0
+        ))
+        b_hv = mav.battery_status()
+        assert math.isclose(b_hv.voltage, 72.0, abs_tol=1e-6)
+
         # 4. sensor_health() verified against injected SYS_STATUS
         sh = mav.sensor_health()
         assert sh.gyro is True and sh.accel is True and sh.mag is False
