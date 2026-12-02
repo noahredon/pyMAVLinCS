@@ -447,6 +447,21 @@ class _Core:
                 for msg_type, rate in [("GLOBAL_POSITION_INT", pos_rate), ("LOCAL_POSITION_NED", pos_rate), ("ATTITUDE", pos_rate), ("VFR_HUD", pos_rate), ("EXTENDED_SYS_STATE", 2)]:
                     self.set_msg_rate(msg_type=msg_type, rate=rate)
 
+            # Request an immediate EXTENDED_SYS_STATE on ArduPilot FIXED_WING to detect QuadPlane (Q_MAV_TYPE = 0)
+            if (
+                timeout_heartbeat != 0
+                and self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+                and self.vehicle_type_int() == mavutil.mavlink.MAV_TYPE_FIXED_WING
+            ):
+                self.master.mav.command_long_send(
+                    self.master.target_system,
+                    mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                    mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE,
+                    0,
+                    mavutil.mavlink.MAVLINK_MSG_ID_EXTENDED_SYS_STATE,
+                    0, 0, 0, 0, 0, 0,
+                )
+
             self.logger.info("Connection initialized")
         except (KeyboardInterrupt, Exception) as e:
             try:

@@ -1032,6 +1032,38 @@ def test_vtol_state_and_transition_offline():
         mav.close()
 
 
+def test_quadplane_qmode_detection_without_extended_sys_state_offline():
+    """Tests _is_vtol_and_fixed_wing() Q-mode fallback on QuadPlane (Q_MAV_TYPE=0) before EXTENDED_SYS_STATE arrives."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def inject(msg):
+            decoded = mav.master.mav.parse_char(msg.pack(ap_mav))
+            mav.master.post_message(decoded)
+
+        # QuadPlane with Q_MAV_TYPE=0 (MAV_TYPE_FIXED_WING) in QLOITER(19), no EXTENDED_SYS_STATE yet
+        inject(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 19, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ))
+        assert mav._is_vtol_and_fixed_wing(1) == (True, False)
+
+        # Pure Fixed-Wing in FBWA(5) with no EXTENDED_SYS_STATE -> fixed-wing
+        inject(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 5, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ))
+        assert mav._is_vtol_and_fixed_wing(1) == (False, True)
+
+        # Once EXTENDED_SYS_STATE arrives with MAV_VTOL_STATE_MC, detected as VTOL even in FBWA
+        inject(ap_mav.extended_sys_state_encode(mavutil.mavlink.MAV_VTOL_STATE_MC, mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND))
+        assert mav._is_vtol_and_fixed_wing(1) == (True, False)
+    finally:
+        mav.close()
+
+
 def test_mode_and_mode_mapping_fallbacks_offline():
     """Tests mode() and mode_mapping() fallbacks for ArduPilot VTOL and Copter MAV_TYPEs not in pymavlink's default map."""
     cases = [

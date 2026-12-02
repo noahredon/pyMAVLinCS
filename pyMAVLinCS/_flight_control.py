@@ -1939,13 +1939,28 @@ class _FlightControl(_System):
             self.logger.error("Reposition command failed or denied")
         return bool(accepted)
 
+    _QUADPLANE_MODES = frozenset((
+        "QSTABILIZE", "QHOVER", "QLOITER", "QLAND",
+        "QRTL", "QAUTOTUNE", "QACRO", "LOITERALTQLAND",
+    ))
+
     def _is_vtol_and_fixed_wing(self, target_system: int) -> tuple[bool, bool]:
-        """Detects whether the target vehicle is a VTOL/QuadPlane or a pure Fixed-Wing."""
+        """Detects whether the target vehicle is a VTOL/QuadPlane or a pure Fixed-Wing.
+
+        Note:
+            On ArduPilot QuadPlanes with ``Q_MAV_TYPE = 0`` (reporting ``MAV_TYPE_FIXED_WING``),
+            VTOL detection uses ``EXTENDED_SYS_STATE.vtol_state`` when available, and falls back
+            to checking for active QuadPlane Q-modes if no ``EXTENDED_SYS_STATE`` has been received yet.
+        """
         vtype = self.vehicle_type_int(source_system=target_system)
         vs = self.vtol_state(source_system=target_system)
         has_vtol_state = bool(not math.isnan(vs) and vs != mavutil.mavlink.MAV_VTOL_STATE_UNDEFINED)
+        in_q_mode = (
+            math.isnan(vs)
+            and self.mode(source_system=target_system) in self._QUADPLANE_MODES
+        )
         is_vtol = (vtype in self._VTOL_MAV_TYPES) or (
-            vtype == mavutil.mavlink.MAV_TYPE_FIXED_WING and has_vtol_state
+            vtype == mavutil.mavlink.MAV_TYPE_FIXED_WING and (has_vtol_state or in_q_mode)
         )
         is_fixed_wing = (vtype == mavutil.mavlink.MAV_TYPE_FIXED_WING) and not is_vtol
         return is_vtol, is_fixed_wing
