@@ -2664,7 +2664,7 @@ class _FlightControl(_System):
             rollspeed: float = math.nan,
             pitchspeed: float = math.nan,
             yawspeed: float = math.nan,
-            frame_id: int = mavutil.mavlink.MAV_FRAME_LOCAL_NED,
+            frame_id: int|None = None,
             child_frame_id: int = mavutil.mavlink.MAV_FRAME_BODY_FRD,
             pose_covariance: list[float]|tuple[float, ...]|None = None,
             velocity_covariance: list[float]|tuple[float, ...]|None = None,
@@ -2688,7 +2688,9 @@ class _FlightControl(_System):
             rollspeed (float): Roll angular rate in rad/s (``NaN`` if not provided). Default: ``NaN``.
             pitchspeed (float): Pitch angular rate in rad/s (``NaN`` if not provided). Default: ``NaN``.
             yawspeed (float): Yaw angular rate in rad/s (``NaN`` if not provided). Default: ``NaN``.
-            frame_id (int): ``MAV_FRAME`` reference frame for position and orientation. Default: ``MAV_FRAME_LOCAL_NED``.
+            frame_id (int|None): ``MAV_FRAME`` reference frame for position and orientation. When ``None``,
+                automatically selects ``MAV_FRAME_LOCAL_FRD`` on **ArduPilot** and ``MAV_FRAME_LOCAL_NED`` on
+                **PX4** / other autopilots. Default: ``None``.
             child_frame_id (int): ``MAV_FRAME`` reference frame for linear and angular velocities. Default: ``MAV_FRAME_BODY_FRD``.
             pose_covariance (list[float]|tuple[float, ...]|None): Pose 6x6 covariance (``None`` for unknown, 6 diagonal variances, or 21 upper-triangular entries). Default: ``None``.
             velocity_covariance (list[float]|tuple[float, ...]|None): Velocity 6x6 covariance (``None`` for unknown, 6 diagonal variances, or 21 upper-triangular entries). Default: ``None``.
@@ -2703,6 +2705,17 @@ class _FlightControl(_System):
         Note:
             - Works with both **ArduPilot** (``VISO_TYPE = 1``) and **PX4** (``EKF2_EV_CTRL``).
             - Any unused position, orientation, or velocity fields may be left as ``NaN`` (or ``None`` for ``q``).
+            - **ArduPilot specifics**:
+
+                - ArduPilot's ``ODOMETRY`` handler strictly requires ``frame_id = MAV_FRAME_LOCAL_FRD`` and
+                  ``child_frame_id = MAV_FRAME_BODY_FRD`` (any other combination is silently ignored). Leaving
+                  ``frame_id=None`` automatically selects ``MAV_FRAME_LOCAL_FRD`` on ArduPilot.
+                - ArduPilot rotates linear velocity ``(vx, vy, vz)`` into earth frame using ``q`` (``vel = q * vel``).
+                  Always provide a valid quaternion ``q`` when sending linear velocities (and on EKF2, also when
+                  sending pose), otherwise measurements become ``NaN`` and are discarded by the EKF.
+                - On EKF3, pose-only odometry (finite ``x, y, z, q`` with ``vx, vy, vz = NaN``) is supported.
+                  Angular rates (``rollspeed``, ``pitchspeed``, ``yawspeed``) and ``velocity_covariance`` are
+                  not consumed by ArduPilot's ``handle_odometry``.
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send ODOMETRY")
@@ -2712,6 +2725,23 @@ class _FlightControl(_System):
             return False
         if self.master is None:
             self.logger.error("Master object is not defined!")
+            return False
+
+        is_ardupilot = (self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        if frame_id is None:
+            resolved_frame_id = (
+                mavutil.mavlink.MAV_FRAME_LOCAL_FRD
+                if is_ardupilot
+                else mavutil.mavlink.MAV_FRAME_LOCAL_NED
+            )
+        elif isinstance(frame_id, bool) or not isinstance(frame_id, int):
+            self.logger.error("Invalid frame_id for ODOMETRY: %s (must be an int or None)", frame_id)
+            return False
+        else:
+            resolved_frame_id = frame_id
+
+        if isinstance(child_frame_id, bool) or not isinstance(child_frame_id, int):
+            self.logger.error("Invalid child_frame_id for ODOMETRY: %s (must be an int)", child_frame_id)
             return False
 
         time_usec = kwargs.get('time_usec', None)
@@ -2746,10 +2776,28 @@ class _FlightControl(_System):
             self.logger.error("Invalid covariance for ODOMETRY: %s", exc)
             return False
 
-        self.logger.debug("Sending ODOMETRY (frame=%s, child_frame=%s)..", frame_id, child_frame_id)
+        if is_ardupilot:
+            if (
+                resolved_frame_id != mavutil.mavlink.MAV_FRAME_LOCAL_FRD
+                or child_frame_id != mavutil.mavlink.MAV_FRAME_BODY_FRD
+            ):
+                self.logger.warning(
+                    "ArduPilot only accepts ODOMETRY with frame_id=MAV_FRAME_LOCAL_FRD and "
+                    "child_frame_id=MAV_FRAME_BODY_FRD (got frame_id=%s, child_frame_id=%s); "
+                    "message will be ignored by ArduPilot",
+                    resolved_frame_id,
+                    child_frame_id,
+                )
+            if any(not math.isnan(v) for v in (vx, vy, vz)) and any(math.isnan(v) for v in quat):
+                self.logger.warning(
+                    "ArduPilot rotates ODOMETRY linear velocity using quaternion q; "
+                    "sending velocity without a valid q causes velocity measurements to be discarded by EKF"
+                )
+
+        self.logger.debug("Sending ODOMETRY (frame=%s, child_frame=%s)..", resolved_frame_id, child_frame_id)
         self.master.mav.odometry_send(
             ts,
-            int(frame_id),
+            int(resolved_frame_id),
             int(child_frame_id),
             float(x),
             float(y),

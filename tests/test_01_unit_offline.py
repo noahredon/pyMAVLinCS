@@ -2617,6 +2617,22 @@ def test_vision_position_and_odometry_offline(tmp_path):
         assert mav.send_odometry(reset_counter=-1) is False
         assert mav.send_odometry(pose_covariance=[1.0, 2.0]) is False
         assert mav.send_odometry(velocity_covariance=[1.0]) is False
+        assert mav.send_odometry(frame_id=True) is False
+        assert mav.send_odometry(child_frame_id=False) is False
+
+        # Autopilot-aware default frame_id: LOCAL_FRD on ArduPilot, LOCAL_NED on PX4
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        for autopilot, expected_frame in (
+            (mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavutil.mavlink.MAV_FRAME_LOCAL_FRD),
+            (mavutil.mavlink.MAV_AUTOPILOT_PX4, mavutil.mavlink.MAV_FRAME_LOCAL_NED),
+        ):
+            pkt = ap_mav.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, autopilot, 0, 0, mavutil.mavlink.MAV_STATE_ACTIVE
+            ).pack(ap_mav)
+            mav.master.post_message(mav.master.mav.decode(bytearray(pkt)))
+            assert mav.send_odometry(x=1.0, y=2.0, z=-3.0, q=(1.0, 0.0, 0.0, 0.0)) is True
+            assert sent[-1].frame_id == expected_frame
 
         # 3. Safety guards
         mav.allow_actions = False
