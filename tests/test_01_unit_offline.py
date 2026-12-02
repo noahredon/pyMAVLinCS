@@ -2091,6 +2091,70 @@ def test_do_follow_offline():
         mav.close()
 
 
+def test_gimbal_commands_and_dual_gimbal_offline():
+    """Tests gimbal YAW_LOCK alignment on ArduPilot, rate-only control, target_system/gimbal_device_id, and dual-gimbal attitude isolation."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap1 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        ap2 = mavutil.mavlink.MAVLink(None, srcSystem=2, srcComponent=1)
+
+        def inject(src, msg):
+            decoded = mav.master.mav.parse_char(msg.pack(src))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        inject(ap1, ap1.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 4, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+
+        sent = []
+        def on_send(m):
+            if m.get_type() in ("COMMAND_LONG", "COMMAND_INT"):
+                sent.append(m)
+                src = ap2 if m.target_system == 2 else ap1
+                inject(src, src.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+
+        mav.set_additional_send_callback(on_send)
+
+        # ArduPilot: yaw_in_earth_frame=False clears YAW_LOCK even with default lock_yaw=True
+        assert mav.set_gimbal_angles(pitch=-90.0, yaw=0.0, yaw_in_earth_frame=False, gimbal_device_id=1, timeout_ack=1.0) is True
+        assert not (int(sent[-1].param5) & mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_LOCK)
+        assert int(sent[-1].param7) == 1
+
+        # Rate-only control leaves pitch/yaw as NaN
+        assert mav.set_gimbal_angles(pitch_rate=10.0, yaw_rate=-5.0, timeout_ack=1.0) is True
+        assert math.isnan(sent[-1].param1) and math.isnan(sent[-1].param2)
+        assert (sent[-1].param3, sent[-1].param4) == (10.0, -5.0)
+        assert int(sent[-1].param5) & mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_LOCK
+
+        # target_system and gimbal_device_id forwarded in retract/neutral/target
+        assert mav.set_gimbal_retract(gimbal_device_id=2, target_system=2, timeout_ack=1.0) is True
+        assert (sent[-1].target_system, int(sent[-1].param7)) == (2, 2)
+        assert mav.set_gimbal_neutral(gimbal_device_id=2, target_system=2, timeout_ack=1.0) is True
+        assert (sent[-1].target_system, int(sent[-1].param7)) == (2, 2)
+        assert mav.set_gimbal_target(48.85, 2.35, 100.0, target_system=2, timeout_ack=1.0) is True
+        assert sent[-1].target_system == 2
+
+        # Dual-gimbal GIMBAL_DEVICE_ATTITUDE_STATUS isolation (MNT1=1 vs MNT2=2)
+        q_pitch_neg45 = [math.cos(-math.pi / 8), 0.0, math.sin(-math.pi / 8), 0.0]  # pitch = -45 deg
+        q_identity = [1.0, 0.0, 0.0, 0.0]  # pitch = 0 deg
+        inject(ap1, ap1.gimbal_device_attitude_status_encode(
+            0, 0, 0, 0, q_pitch_neg45, 0.0, 0.0, 0.0, 0, math.nan, math.nan, gimbal_device_id=1
+        ))
+        inject(ap1, ap1.gimbal_device_attitude_status_encode(
+            0, 0, 0, 0, q_identity, 0.0, 0.0, 0.0, 0, math.nan, math.nan, gimbal_device_id=2
+        ))
+        assert math.isclose(mav.gimbal_angles().pitch, -45.0, abs_tol=1e-2)
+        assert math.isclose(mav.gimbal_angles(gimbal_device_id=1).pitch, -45.0, abs_tol=1e-2)
+        assert math.isclose(mav.gimbal_angles(gimbal_device_id=2).pitch, 0.0, abs_tol=1e-2)
+    finally:
+        mav.close()
+
+
 def test_parachute_and_landing_gear_offline():
     """Tests release_parachute() and set_landing_gear() offline (input validation, MAVLink params, and ACKs)."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)

@@ -224,21 +224,26 @@ class _FlightControl(_System):
             longitude: float,
             altitude: float,
             gimbal_device_id: int = 0,
+            target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Commands the gimbal to track a target GPS position (ROI) using ``MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW`` / ROI.
+        """Commands the gimbal to track a target GPS position (ROI) using ``MAV_CMD_DO_SET_ROI_LOCATION``.
 
         Args:
             latitude (float): Target latitude in degrees.
             longitude (float): Target longitude in degrees.
             altitude (float): Target absolute altitude (MSL) in meters.
-            gimbal_device_id (int): Component ID of the gimbal device to address (or ``1``-``6`` for a non-MAVLink gimbal; ``0`` for all gimbal device components). Default: ``0``.
+            gimbal_device_id (int): Component ID of the gimbal device to address (or ``1``-``6`` for a non-MAVLink gimbal; ``0`` for primary/all). Default: ``0``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float): ``COMMAND_ACK`` wait timeout in seconds. Default: ``3``.
 
         Returns:
             bool: ``True`` if the command was accepted, ``False`` otherwise.
+
+        Note:
+            On **ArduPilot**, ``MAV_CMD_DO_SET_ROI_LOCATION`` ignores ``gimbal_device_id`` (``param1``) and
+            always applies the ROI to the primary mount.
         """
-        # Function not tested but should work by changing the gimbal mode (function to implement)
         self.logger.debug("Setting Gimbal Target..")
         timeout_ack = kwargs.get('timeout_ack', 3)
         if self.mission_ended:
@@ -250,24 +255,29 @@ class _FlightControl(_System):
         if self.master is None:
             self.logger.error("Master object is not defined!")
             return False
-        if math.isnan(latitude) or math.isnan(longitude) or math.isnan(altitude):
-            self.logger.error("Invalid NaN coordinates for Gimbal target!")
+        if not (math.isfinite(latitude) and math.isfinite(longitude) and math.isfinite(altitude)):
+            self.logger.error("Invalid non-finite coordinates for Gimbal target!")
             return False
+
+        if target_system is None:
+            target_system = self.master.target_system
+
         self.master.mav.command_int_send(
-            self.master.target_system,
-            self.master.target_component,
+            target_system,
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_FRAME_GLOBAL,
             mavutil.mavlink.MAV_CMD_DO_SET_ROI_LOCATION,
             0, # current
             0, # autocontinue
             gimbal_device_id, # param1 (Gimbal device ID)
             0,0,0, # param2-4 (unused)
-            int(latitude*1e7),
-            int(longitude*1e7),
+            int(round(latitude * 1e7)),
+            int(round(longitude * 1e7)),
             float(altitude)
         )
         accepted = self.wait_command_ack(
             command=mavutil.mavlink.MAV_CMD_DO_SET_ROI_LOCATION,
+            source_system=target_system,
             timeout=timeout_ack
         )
         if accepted:
@@ -281,26 +291,45 @@ class _FlightControl(_System):
             self.logger.error("Gimbal Target setting failed")
         return bool(accepted)
 
-    def set_gimbal_angles(self, pitch: float, yaw: float,
-            pitch_rate: float = 0.0, yaw_rate: float = 0.0,
-            lock_pitch: bool = True, lock_yaw: bool = True,
+    def set_gimbal_angles(self,
+            pitch: float = math.nan,
+            yaw: float = math.nan,
+            pitch_rate: float = 0.0,
+            yaw_rate: float = 0.0,
+            lock_pitch: bool = True,
+            lock_yaw: bool = True,
             yaw_in_earth_frame: bool = True,
+            gimbal_device_id: int = 0,
+            target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Orients the gimbal to the requested pitch/yaw angles and angular rates.
+        """Orients the gimbal using ``MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW`` (angles or angular rates).
 
         Args:
-            pitch (float): Target pitch angle (deg).
-            yaw (float): Target yaw angle (deg).
-            pitch_rate (float): Pitch rotation rate (deg/s).
-            yaw_rate (float): Yaw rotation rate (deg/s).
-            lock_pitch (bool): If ``True``, locks pitch relative to the horizon.
-            lock_yaw (bool): If ``True``, locks yaw relative to North (Earth frame).
-            yaw_in_earth_frame (bool): If ``True``, interprets ``yaw`` in Earth frame; otherwise vehicle frame.
+            pitch (float): Target pitch angle in degrees (``NaN`` for rate-only control). Default: ``NaN``.
+            yaw (float): Target yaw angle in degrees (``NaN`` for rate-only control). Default: ``NaN``.
+            pitch_rate (float): Pitch angular rate in deg/s (used when ``pitch`` and ``yaw`` are ``NaN`` on ArduPilot). Default: ``0.0``.
+            yaw_rate (float): Yaw angular rate in deg/s (used when ``pitch`` and ``yaw`` are ``NaN`` on ArduPilot). Default: ``0.0``.
+            lock_pitch (bool): If ``True``, locks pitch relative to the horizon. Default: ``True``.
+            lock_yaw (bool): If ``True``, locks yaw relative to North (Earth frame). Default: ``True``.
+            yaw_in_earth_frame (bool): If ``True``, interprets ``yaw`` in Earth frame; otherwise vehicle frame. Default: ``True``.
+            gimbal_device_id (int): Target gimbal instance (``0`` = primary, ``1`` = ``MNT1``, ``2`` = ``MNT2``). Default: ``0``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float): Maximum wait time for ``COMMAND_ACK`` in seconds. Default: ``3``.
 
         Returns:
             bool: ``True`` if ``COMMAND_ACK`` was accepted, ``False`` otherwise.
+
+        Note:
+            - **ArduPilot specifics**:
+
+                - Works across all ``MNT1_TYPE`` backends (servo, MAVLink, Siyi, Gremsy, etc.).
+                - Angle control and rate control are mutually exclusive: when both ``pitch`` and ``yaw`` are finite,
+                  ``pitch_rate`` and ``yaw_rate`` are ignored. For rate control, pass ``pitch=math.nan, yaw=math.nan``
+                  (passing only one ``NaN`` returns ``MAV_RESULT_FAILED``).
+                - ArduPilot ignores ``YAW_IN_EARTH_FRAME`` / ``YAW_IN_VEHICLE_FRAME`` and decides Earth vs vehicle
+                  frame solely from ``GIMBAL_MANAGER_FLAGS_YAW_LOCK``. On ArduPilot, ``YAW_LOCK`` is therefore set
+                  only when both ``lock_yaw`` and ``yaw_in_earth_frame`` are ``True``.
         """
         self.logger.debug("Setting Gimbal Angles..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -314,29 +343,45 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        if target_system is None:
+            target_system = self.master.target_system
+
+        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+
         # Construct bitmask flags
-        flags = 0
-        # Roll lock is often enabled by default on stabilized gimbals
-        flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_ROLL_LOCK
+        flags = mavutil.mavlink.GIMBAL_MANAGER_FLAGS_ROLL_LOCK
         if lock_pitch:
             flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_PITCH_LOCK
-        if lock_yaw:
+
+        if is_ardupilot:
+            if lock_yaw != yaw_in_earth_frame:
+                self.logger.warning(
+                    "ArduPilot uses YAW_LOCK alone for Earth vs vehicle yaw frame (got lock_yaw=%s, yaw_in_earth_frame=%s); "
+                    "using vehicle frame (YAW_LOCK=0)",
+                    lock_yaw,
+                    yaw_in_earth_frame,
+                )
+            effective_yaw_lock = bool(lock_yaw and yaw_in_earth_frame)
+        else:
+            effective_yaw_lock = bool(lock_yaw)
+
+        if effective_yaw_lock:
             flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_LOCK
-        # Choose the reference frame for yaw
         if yaw_in_earth_frame:
             flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_IN_EARTH_FRAME
         else:
             flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_IN_VEHICLE_FRAME
 
         self.master.mav.command_long_send(
-            self.master.target_system,
-            self.master.target_component,
+            target_system,
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            1, pitch, yaw, pitch_rate, yaw_rate,    # Speeds (deg/s)
-            flags, 0, 0
+            1, float(pitch), float(yaw), float(pitch_rate), float(yaw_rate),
+            flags, 0, int(gimbal_device_id)
         )
         accepted = self.wait_command_ack(
             command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+            source_system=target_system,
             timeout=timeout_ack
         )
         if accepted:
@@ -350,10 +395,16 @@ class _FlightControl(_System):
             self.logger.error("Gimbal Angles setting failed")
         return bool(accepted)
 
-    def set_gimbal_retract(self, **kwargs) -> bool:
+    def set_gimbal_retract(self,
+            gimbal_device_id: int = 0,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
         """Sets the gimbal to retract position (no stabilization).
 
         Args:
+            gimbal_device_id (int): Target gimbal instance (``0`` = primary, ``1`` = ``MNT1``, ``2`` = ``MNT2``). Default: ``0``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float): Maximum wait time for ``COMMAND_ACK`` in seconds. Default: ``3``.
 
         Returns:
@@ -371,15 +422,19 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        if target_system is None:
+            target_system = self.master.target_system
+
         self.master.mav.command_long_send(
-            self.master.target_system,
-            self.master.target_component,
+            target_system,
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
             1, 0, 0, 0, 0,
-            mavutil.mavlink.GIMBAL_MANAGER_FLAGS_RETRACT, 0, 0
+            mavutil.mavlink.GIMBAL_MANAGER_FLAGS_RETRACT, 0, int(gimbal_device_id)
         )
         accepted = self.wait_command_ack(
             command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+            source_system=target_system,
             timeout=timeout_ack
         )
         if accepted:
@@ -393,10 +448,16 @@ class _FlightControl(_System):
             self.logger.error("Gimbal Retract setting failed")
         return bool(accepted)
 
-    def set_gimbal_neutral(self, **kwargs) -> bool:
+    def set_gimbal_neutral(self,
+            gimbal_device_id: int = 0,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
         """Sets the gimbal to neutral position (``roll = pitch = yaw = 0``).
 
         Args:
+            gimbal_device_id (int): Target gimbal instance (``0`` = primary, ``1`` = ``MNT1``, ``2`` = ``MNT2``). Default: ``0``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float): Maximum wait time for ``COMMAND_ACK`` in seconds. Default: ``3``.
 
         Returns:
@@ -414,15 +475,19 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        if target_system is None:
+            target_system = self.master.target_system
+
         self.master.mav.command_long_send(
-            self.master.target_system,
-            self.master.target_component,
+            target_system,
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
             1, 0, 0, 0, 0,
-            mavutil.mavlink.GIMBAL_MANAGER_FLAGS_NEUTRAL, 0, 0
+            mavutil.mavlink.GIMBAL_MANAGER_FLAGS_NEUTRAL, 0, int(gimbal_device_id)
         )
         accepted = self.wait_command_ack(
-            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+            command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+            source_system=target_system,
             timeout=timeout_ack
         )
         if accepted:

@@ -197,6 +197,7 @@ class _Core:
         self._last_heartbeat_mono: dict[int, float] = {}
         self._all_heartbeat_mono: dict[int, float] = {}
         self._vehicle_heartbeats: dict[int, object] = {}
+        self._gimbal_attitudes: dict[tuple[int, int], object] = {}
         self._lost_systems: set[int] = set()
         self._connection_lost_callback: Callable|None = None
         self._connection_restored_callback: Callable|None = None
@@ -372,6 +373,7 @@ class _Core:
                 self._last_heartbeat_mono.clear()
                 self._all_heartbeat_mono.clear()
                 self._vehicle_heartbeats.clear()
+                self._gimbal_attitudes.clear()
                 self._lost_systems.clear()
             self.master.first_byte = False
             self.master.mav.set_callback(self._recv_msg_callback)
@@ -482,6 +484,7 @@ class _Core:
             self._last_heartbeat_mono.clear()
             self._all_heartbeat_mono.clear()
             self._vehicle_heartbeats.clear()
+            self._gimbal_attitudes.clear()
             self._lost_systems.clear()
         
         # Close master MAVLink connection
@@ -902,6 +905,11 @@ class _Core:
                         self._mcc_callback(mcc)
             elif m.get_type() == "TIMESYNC":
                 self.timesync_handler.parse(m)
+            elif m.get_type() == "GIMBAL_DEVICE_ATTITUDE_STATUS":
+                sysid = m.get_srcSystem()
+                dev_id = int(getattr(m, "gimbal_device_id", 0) or m.get_srcComponent())
+                with self._link_lock:
+                    self._gimbal_attitudes[(sysid, dev_id)] = m
             if self._additional_recv_msg_callback is not None:
                 self._additional_recv_msg_callback(m)
         except Exception:
@@ -2153,8 +2161,16 @@ class _Core:
             return math.nan
         return getattr(m, f"servo{servo_channel}_raw", math.nan)
 
-    def gimbal_angles(self) -> mavtypes.GimbalAngles:
+    def gimbal_angles(self,
+            source_system: int|None = None,
+            gimbal_device_id: int = 0
+        ) -> mavtypes.GimbalAngles:
         """Returns the current gimbal attitude angles in degrees from ``GIMBAL_DEVICE_ATTITUDE_STATUS``.
+
+        Args:
+            source_system (int|None): MAVLink system ID of the vehicle. Defaults to the master's ID.
+            gimbal_device_id (int): Gimbal instance / device ID (``0`` = primary gimbal, ``1`` = ``MNT1``,
+                ``2`` = ``MNT2``, or MAVLink component ID ``154``-``159``). Default: ``0``.
 
         Returns:
             mavtypes.GimbalAngles:
@@ -2163,9 +2179,28 @@ class _Core:
                 - yaw (float): Yaw in degrees.
 
         Note:
-            All returned values are ``NaN`` if no ``GIMBAL_DEVICE_ATTITUDE_STATUS`` message has been received.
+            - All returned values are ``NaN`` if no matching ``GIMBAL_DEVICE_ATTITUDE_STATUS`` has been received.
+            - On **ArduPilot**, ``yaw`` is reported in **body frame** (relative to the vehicle nose).
         """
-        m = self.get_msg(msg_type="GIMBAL_DEVICE_ATTITUDE_STATUS")
+        if self.master is None:
+            return mavtypes.GimbalAngles(roll=math.nan, pitch=math.nan, yaw=math.nan)
+        if source_system is None:
+            source_system = self.master.target_system
+
+        with self._link_lock:
+            if gimbal_device_id == 0:
+                m = self._gimbal_attitudes.get((source_system, 1))
+            else:
+                m = self._gimbal_attitudes.get((source_system, int(gimbal_device_id)))
+
+        if m is None:
+            raw = self.get_msg(msg_type="GIMBAL_DEVICE_ATTITUDE_STATUS", source_system=source_system)
+            if raw is not None and (
+                gimbal_device_id == 0
+                or int(getattr(raw, "gimbal_device_id", 0) or raw.get_srcComponent()) == int(gimbal_device_id)
+            ):
+                m = raw
+
         if m is None:
             return mavtypes.GimbalAngles(roll=math.nan, pitch=math.nan, yaw=math.nan)
         roll, pitch, yaw = _Core.quaternion_to_euler(q=m.q)
