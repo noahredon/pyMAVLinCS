@@ -1761,6 +1761,66 @@ def test_loiter_altitude_and_heading_commands_offline():
         mav.close()
 
 
+def test_do_reposition_hold_current_offline():
+    """Tests do_reposition() hold-current coordinate substitution on ArduPilot vs raw NaN/0 on PX4."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def inject(msg):
+            decoded = mav.master.mav.decode(bytearray(msg.pack(ap_mav)))
+            decoded._timestamp = time.time()
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        recorded = []
+        def on_send(m):
+            if m.get_type() == "COMMAND_INT" and m.command == mavutil.mavlink.MAV_CMD_DO_REPOSITION:
+                recorded.append((m.frame, m.x, m.y, m.z))
+                inject(ap_mav.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+
+        mav.set_additional_send_callback(on_send)
+
+        # ArduPilot without GPS: partial reposition fails cleanly
+        inject(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 4, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+        assert mav.do_reposition(altitude=50.0, timeout_ack=1.0) is False
+        assert mav.do_reposition(latitude=math.inf, longitude=2.0, altitude=10.0, timeout_ack=1.0) is False
+
+        # ArduPilot with cached GPS: NaN / (0, 0) / rel-alt 0 substitute current position
+        inject(ap_mav.global_position_int_encode(0, int(48.85 * 1e7), int(2.35 * 1e7), 120000, 35000, 0, 0, 0, 0))
+        assert mav.do_reposition(latitude=48.86, longitude=2.36, timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, int(48.86 * 1e7), int(2.36 * 1e7), 35.0)
+
+        assert mav.do_reposition(altitude=50.0, timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, int(48.85 * 1e7), int(2.35 * 1e7), 50.0)
+
+        assert mav.do_reposition(latitude=0.0, longitude=0.0, altitude=0.0, timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, int(48.85 * 1e7), int(2.35 * 1e7), 35.0)
+
+        assert mav.do_reposition(latitude=48.86, longitude=2.36, frame=mavutil.mavlink.MAV_FRAME_GLOBAL, timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL, int(48.86 * 1e7), int(2.36 * 1e7), 120.0)
+
+        assert mav.do_reposition(latitude=48.86, longitude=2.36, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT, timeout_ack=1.0) is False
+
+        # PX4: NaN / 0 are preserved as-is
+        inject(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4, 0, 0, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+        assert mav.do_reposition(latitude=48.86, longitude=2.36, timeout_ack=1.0) is True
+        assert recorded[-1][:3] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, int(48.86 * 1e7), int(2.36 * 1e7))
+        assert math.isnan(recorded[-1][3])
+        assert mav.do_reposition(altitude=50.0, timeout_ack=1.0) is True
+        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, 0, 0, 50.0)
+    finally:
+        mav.close()
+
+
 def test_parachute_and_landing_gear_offline():
     """Tests release_parachute() and set_landing_gear() offline (input validation, MAVLink params, and ACKs)."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)

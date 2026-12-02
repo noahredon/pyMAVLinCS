@@ -1622,9 +1622,9 @@ class _FlightControl(_System):
         return bool(accepted)
 
     def do_reposition(self,
-            latitude: float = math.nan,
-            longitude: float = math.nan,
-            altitude: float = math.nan,
+            latitude: float|None = math.nan,
+            longitude: float|None = math.nan,
+            altitude: float|None = math.nan,
             frame: int = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
             speed: float = -1.0,
             loiter_radius: float = 0.0,
@@ -1636,9 +1636,9 @@ class _FlightControl(_System):
         """Commands the vehicle to reposition to a specific 3D GPS location using ``MAV_CMD_DO_REPOSITION``.
 
         Args:
-            latitude (float): Target latitude in degrees. Set to ``0`` or ``NaN`` to hold the current latitude.
-            longitude (float): Target longitude in degrees. Set to ``0`` or ``NaN`` to hold the current longitude.
-            altitude (float): Target altitude in meters (interpreted according to ``frame``). Set to ``0`` or ``NaN`` to hold the current altitude.
+            latitude (float|None): Target latitude in degrees. Set to ``None``, ``0``, or ``NaN`` to hold the current latitude.
+            longitude (float|None): Target longitude in degrees. Set to ``None``, ``0``, or ``NaN`` to hold the current longitude.
+            altitude (float|None): Target altitude in meters (interpreted according to ``frame``). Set to ``None``, ``0`` (relative frame), or ``NaN`` to hold the current altitude.
             frame (int): ``MAV_FRAME`` | Coordinate and altitude reference frame:
 
                 - ``MAV_FRAME_GLOBAL``: Altitude (MSL).
@@ -1654,6 +1654,15 @@ class _FlightControl(_System):
 
         Returns:
             bool: ``True`` if the command was accepted, ``False`` otherwise.
+
+        Note:
+            - **ArduPilot specifics**: ArduPilot rejects ``NaN`` altitudes, ``(lat=0, lon=0)``, and ``altitude=0`` in
+              relative-altitude frames with ``MAV_RESULT_DENIED``. When any of those "hold current" values are used
+              on ArduPilot, ``pyMAVLinCS`` automatically substitutes the vehicle's current GPS latitude, longitude,
+              and/or altitude from ``position_gps()`` (requires a cached ``GLOBAL_POSITION_INT`` message). For
+              ``MAV_FRAME_GLOBAL_TERRAIN_ALT`` / ``MAV_FRAME_GLOBAL_TERRAIN_ALT_INT``, an explicit finite ``altitude``
+              must be provided.
+            - On **PX4**, ``0`` / ``NaN`` fields are forwarded directly per the MAVLink specification.
         """
         self.logger.debug("Sending DO_REPOSITION..")
         force_guided = kwargs.get('force_guided', False)
@@ -1668,6 +1677,11 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        for label, val in (("latitude", latitude), ("longitude", longitude), ("altitude", altitude)):
+            if val is not None and math.isinf(val):
+                self.logger.error("Invalid infinite %s for DO_REPOSITION: %s", label, val)
+                return False
+
         if target_system is None:
             target_system = self.master.target_system
 
@@ -1677,6 +1691,62 @@ class _FlightControl(_System):
             mavutil.mavlink.MAV_TYPE_FIXED_WING,
             *self._VTOL_MAV_TYPES,
         ))
+
+        lat_missing = (latitude is None or math.isnan(latitude))
+        lon_missing = (longitude is None or math.isnan(longitude))
+        alt_missing = (altitude is None or math.isnan(altitude))
+
+        if is_on_ardupilot:
+            # ArduPilot rejects NaN altitudes, (0, 0) coordinates, and alt=0 in relative frames
+            rel_frames = (
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            )
+            msl_frames = (
+                mavutil.mavlink.MAV_FRAME_GLOBAL,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
+            )
+            both_zero = (not lat_missing and latitude == 0.0) and (not lon_missing and longitude == 0.0)
+            need_lat = lat_missing or both_zero
+            need_lon = lon_missing or both_zero
+            need_alt = alt_missing or (frame in rel_frames and altitude == 0.0)
+
+            eff_lat, eff_lon, eff_alt = latitude, longitude, altitude
+            if need_lat or need_lon or need_alt:
+                gps = self.position_gps(source_system=target_system)
+                if need_lat:
+                    if math.isnan(gps.lat):
+                        self.logger.error("Cannot hold current latitude on ArduPilot: no GPS position available")
+                        return False
+                    eff_lat = gps.lat
+                if need_lon:
+                    if math.isnan(gps.lon):
+                        self.logger.error("Cannot hold current longitude on ArduPilot: no GPS position available")
+                        return False
+                    eff_lon = gps.lon
+                if need_alt:
+                    if frame in rel_frames:
+                        eff_alt = gps.relative_alt
+                    elif frame in msl_frames:
+                        eff_alt = gps.alt
+                    else:
+                        self.logger.error(
+                            "ArduPilot requires an explicit finite altitude for DO_REPOSITION in frame %s",
+                            frame,
+                        )
+                        return False
+                    if math.isnan(eff_alt):
+                        self.logger.error("Cannot hold current altitude on ArduPilot: no GPS altitude available")
+                        return False
+
+            lat_int = int(round(eff_lat * 1e7))
+            lon_int = int(round(eff_lon * 1e7))
+            alt_float = float(eff_alt)
+        else:
+            # PX4 / standard MAVLink: 0 or NaN means "keep current"
+            lat_int = 0 if lat_missing else int(round(latitude * 1e7))
+            lon_int = 0 if lon_missing else int(round(longitude * 1e7))
+            alt_float = math.nan if alt_missing else float(altitude)
 
         # ArduCopter requires already being in GUIDED mode before accepting DO_REPOSITION
         if force_guided and is_on_ardupilot and is_copter:
@@ -1688,11 +1758,6 @@ class _FlightControl(_System):
 
         # Set MAV_DO_REPOSITION_FLAGS_CHANGE_MODE (bit 0 = 1) if force_guided is enabled
         flags = mavutil.mavlink.MAV_DO_REPOSITION_FLAGS_CHANGE_MODE if force_guided else 0
-
-        # Sanitize coordinates: NaN or 0.0 means "keep current" (0 in int32 degE7)
-        lat_int = 0 if (latitude is None or math.isnan(latitude)) else int(latitude * 1e7)
-        lon_int = 0 if (longitude is None or math.isnan(longitude)) else int(longitude * 1e7)
-        alt_float = math.nan if (altitude is None or math.isnan(altitude)) else float(altitude)
 
         # Determine param4: ArduPlane uses param4 for loiter direction (0=CW, 1=CCW),
         # while Copter/PX4 use param4 for Yaw (in radians, or NaN for default)
