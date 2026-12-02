@@ -3274,6 +3274,49 @@ def test_link_monitoring_and_discovered_systems_offline():
             mav.close()
 
 
+def test_vehicle_heartbeat_isolation_offline():
+    """Tests that peripheral HEARTBEATs sharing the same sysid do not clobber autopilot state."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+
+        def inject_hb(compid, mav_type, autopilot, base_mode=0, custom_mode=0):
+            src = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=compid)
+            pkt = src.heartbeat_encode(mav_type, autopilot, base_mode, custom_mode, mavutil.mavlink.MAV_STATE_ACTIVE).pack(src)
+            msg = mav.master.mav.parse_char(pkt)
+            mav.master.post_message(msg)
+
+        # Peripheral HEARTBEAT before autopilot: ignored by vehicle getters
+        inject_hb(mavutil.mavlink.MAV_COMP_ID_GIMBAL, mavutil.mavlink.MAV_TYPE_GIMBAL, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+        assert mav.motors_armed() is None
+        assert mav.mode() == "UNKNOWN"
+        assert math.isnan(mav.autopilot_int())
+        assert mav.mode_mapping() is None
+
+        # Autopilot HEARTBEAT (armed ArduCopter in GUIDED mode)
+        inject_hb(
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+            mavutil.mavlink.MAV_TYPE_QUADROTOR,
+            mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+            4,  # GUIDED
+        )
+
+        # Peripheral HEARTBEATs on the same sysid clobber pymavlink's cache, not vehicle getters
+        inject_hb(mavutil.mavlink.MAV_COMP_ID_GIMBAL, mavutil.mavlink.MAV_TYPE_GIMBAL, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+        inject_hb(mavutil.mavlink.MAV_COMP_ID_CAMERA, mavutil.mavlink.MAV_TYPE_CAMERA, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+        inject_hb(mavutil.mavlink.MAV_COMP_ID_ONBOARD_COMPUTER, mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+
+        assert mav.motors_armed() is True
+        assert mav.motors_disarmed() is False
+        assert mav.mode() == "GUIDED"
+        assert mav.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+        assert mav.vehicle_type_int() == mavutil.mavlink.MAV_TYPE_QUADROTOR
+        assert "GUIDED" in mav.mode_mapping()
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False

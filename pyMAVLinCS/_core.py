@@ -187,6 +187,7 @@ class _Core:
         self._connection_timeout: float = float(connection_timeout)
         self._last_heartbeat_mono: dict[int, float] = {}
         self._all_heartbeat_mono: dict[int, float] = {}
+        self._vehicle_heartbeats: dict[int, object] = {}
         self._lost_systems: set[int] = set()
         self._connection_lost_callback: Callable|None = None
         self._connection_restored_callback: Callable|None = None
@@ -251,7 +252,10 @@ class _Core:
             MAVLink_message|None: The cached MAVLink message if available and fresh, else ``None``.
 
         Note:
-            Returns ``None`` if the message has not been received yet or exceeds ``max_age``.
+            - Returns ``None`` if the message has not been received yet or exceeds ``max_age``.
+            - For ``HEARTBEAT``, on multi-component vehicles (gimbal, camera, companion sharing the same
+              ``sysid``), prefer the high-level vehicle getters (``mode()``, ``motors_armed()``,
+              ``autopilot_int()``, etc.), which filter for ``MAV_COMP_ID_AUTOPILOT1``.
         """
         if self.master is None:
             return None
@@ -293,9 +297,10 @@ class _Core:
             dict|None: Dictionary mapping mode names (``str``) to mode IDs (``int`` on ArduPilot, ``tuple[int, int, int]`` on PX4), or ``None`` if unavailable.
 
         Note:
-            Returns ``None`` if no valid ``HEARTBEAT`` message has been received.
+            Returns ``None`` if no valid autopilot ``HEARTBEAT`` has been received.
+            Peripheral components sharing the same ``sysid`` (gimbals, cameras, companions, ADS-B) are ignored.
         """
-        hb = self.get_msg(msg_type="HEARTBEAT", source_system=source_system)
+        hb = self._get_vehicle_heartbeat(source_system=source_system)
         if hb is None:
             return None
 
@@ -357,6 +362,7 @@ class _Core:
             with self._link_lock:
                 self._last_heartbeat_mono.clear()
                 self._all_heartbeat_mono.clear()
+                self._vehicle_heartbeats.clear()
                 self._lost_systems.clear()
             self.master.first_byte = False
             self.master.mav.set_callback(self._recv_msg_callback)
@@ -451,6 +457,7 @@ class _Core:
         with self._link_lock:
             self._last_heartbeat_mono.clear()
             self._all_heartbeat_mono.clear()
+            self._vehicle_heartbeats.clear()
             self._lost_systems.clear()
         
         # Close master MAVLink connection
@@ -681,6 +688,22 @@ class _Core:
             return bool(self.master.probably_vehicle_heartbeat(m))
         return m.autopilot != mavutil.mavlink.MAV_AUTOPILOT_INVALID
 
+    def _get_vehicle_heartbeat(self, source_system: int|None = None):
+        """Returns the last autopilot HEARTBEAT for ``source_system``, immune to peripheral component clobbering."""
+        if self.master is None:
+            return None
+        if source_system is None:
+            source_system = self.master.target_system
+        with self._link_lock:
+            hb = self._vehicle_heartbeats.get(source_system)
+        if hb is not None:
+            return hb
+        # Fallback for callers/tests injecting HEARTBEAT directly into pymavlink's cache
+        hb = self.get_msg(msg_type="HEARTBEAT", source_system=source_system)
+        if hb is not None and not self._is_vehicle_heartbeat(hb):
+            return None
+        return hb
+
     def _check_link_timeouts(self):
         """Checks tracked vehicles for HEARTBEAT timeouts and fires ``connection_lost_callback`` once per loss."""
         now = time.monotonic()
@@ -802,6 +825,7 @@ class _Core:
                     self._all_heartbeat_mono[sysid] = ts
                     if self._is_vehicle_heartbeat(m):
                         self._last_heartbeat_mono[sysid] = ts
+                        self._vehicle_heartbeats[sysid] = m
                         if sysid in self._lost_systems:
                             self._lost_systems.discard(sysid)
                             restored_cb = self._connection_restored_callback
@@ -1287,12 +1311,10 @@ class _Core:
             bool|None: ``True`` if the vehicle is armed, ``False`` otherwise, or ``None`` if unavailable.
 
         Note:
-            Returns ``None`` if no ``HEARTBEAT`` message has been received.
+            Returns ``None`` if no autopilot ``HEARTBEAT`` has been received.
+            Ignores ``HEARTBEAT`` messages from peripheral components sharing the same ``sysid``.
         """
-        hb = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        hb = self._get_vehicle_heartbeat(source_system=source_system)
         if hb is None:
             return None
         return bool(hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
@@ -1307,12 +1329,10 @@ class _Core:
             bool|None: ``True`` if the vehicle is disarmed, ``False`` otherwise, or ``None`` if unavailable.
 
         Note:
-            Returns ``None`` if no ``HEARTBEAT`` message has been received.
+            Returns ``None`` if no autopilot ``HEARTBEAT`` (``MAV_COMP_ID_AUTOPILOT1``) has been received.
+            Ignores ``HEARTBEAT`` messages from peripheral components sharing the same ``sysid``.
         """
-        hb = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        hb = self._get_vehicle_heartbeat(source_system=source_system)
         if hb is None:
             return None
         return not bool(hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
@@ -1327,14 +1347,12 @@ class _Core:
             str: Flight controller mode name.
 
         Note:
-            Returns ``UNKNOWN`` if no valid ``HEARTBEAT`` has been received.
+            Returns ``UNKNOWN`` if no valid autopilot ``HEARTBEAT`` has been received.
+            Ignores ``HEARTBEAT`` messages from peripheral components sharing the same ``sysid``.
         """
         if float(mavutil.mavlink.WIRE_PROTOCOL_VERSION) >= 1:
             # MAVLink 1 or MAVLink 2
-            hb = self.get_msg(
-                msg_type="HEARTBEAT",
-                source_system=source_system
-            )
+            hb = self._get_vehicle_heartbeat(source_system=source_system)
             if hb:
                 if (
                     hb.autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
@@ -1377,12 +1395,9 @@ class _Core:
             int|float: Raw ``custom_mode`` value.
 
         Note:
-            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
+            Returns ``NaN`` if no autopilot ``HEARTBEAT`` has been received.
         """
-        hb = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        hb = self._get_vehicle_heartbeat(source_system=source_system)
         if hb:
             return hb.custom_mode
         # Fallback: we check HIGH_LATENCY2
@@ -1404,12 +1419,9 @@ class _Core:
             int|float: Raw ``base_mode`` bitmask.
 
         Note:
-            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
+            Returns ``NaN`` if no autopilot ``HEARTBEAT`` has been received.
         """
-        hb = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        hb = self._get_vehicle_heartbeat(source_system=source_system)
         if hb:
             return hb.base_mode
         return math.nan
@@ -1458,12 +1470,9 @@ class _Core:
             int|float: ``MAV_AUTOPILOT`` numeric identifier.
 
         Note:
-            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
+            Returns ``NaN`` if no autopilot ``HEARTBEAT`` has been received.
         """
-        m = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        m = self._get_vehicle_heartbeat(source_system=source_system)
         if m:
             return m.autopilot
         return math.nan
@@ -1478,12 +1487,9 @@ class _Core:
             str: ``MAV_AUTOPILOT`` enum name (e.g., ``MAV_AUTOPILOT_PX4``, ``MAV_AUTOPILOT_ARDUPILOTMEGA``).
 
         Note:
-            Returns ``UNKNOWN`` if no valid ``HEARTBEAT`` has been received.
+            Returns ``UNKNOWN`` if no valid autopilot ``HEARTBEAT`` has been received.
         """
-        m = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        m = self._get_vehicle_heartbeat(source_system=source_system)
         if m:
             if m.autopilot not in mavutil.mavlink.enums["MAV_AUTOPILOT"]:
                 return f"UNKNOWN: {m.autopilot}"
@@ -1500,12 +1506,9 @@ class _Core:
             int|float: ``MAV_TYPE`` numeric identifier.
 
         Note:
-            Returns ``NaN`` if no ``HEARTBEAT`` message has been received.
+            Returns ``NaN`` if no autopilot ``HEARTBEAT`` has been received.
         """
-        m = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        m = self._get_vehicle_heartbeat(source_system=source_system)
         if m:
             return m.type
         return math.nan
@@ -1520,12 +1523,9 @@ class _Core:
             str: ``MAV_TYPE`` enum name (e.g., ``MAV_TYPE_FIXED_WING``, ``MAV_TYPE_QUADROTOR``).
 
         Note:
-            Returns ``UNKNOWN`` if no valid ``HEARTBEAT`` has been received.
+            Returns ``UNKNOWN`` if no valid autopilot ``HEARTBEAT`` has been received.
         """
-        m = self.get_msg(
-            msg_type="HEARTBEAT",
-            source_system=source_system
-        )
+        m = self._get_vehicle_heartbeat(source_system=source_system)
         if m:
             if m.type not in mavutil.mavlink.enums["MAV_TYPE"]:
                 return f"UNKNOWN: {m.type}"
