@@ -2836,7 +2836,7 @@ def test_sensor_and_preflight_diagnostics_offline(tmp_path):
             parsed = mav.master.mav.parse_char(raw)
             assert parsed is not None
             parsed._timestamp = ts if ts is not None else time.time()
-            mav.master.sysid_state[1].messages[parsed.get_type()] = parsed
+            mav.master.post_message(parsed)
 
         # 1. Defaults when no messages have been received
         g0 = mav.gps_info()
@@ -2920,6 +2920,15 @@ def test_sensor_and_preflight_diagnostics_offline(tmp_path):
         b_hv = mav.battery_status()
         assert math.isclose(b_hv.voltage, 72.0, abs_tol=1e-6)
 
+        # Multi-battery isolation (id=0 vs id=1)
+        inject(ap.battery_status_encode(
+            1, 0, 0, 32767, [12400] + [65535] * 9, 250, -1, -1, 50,
+            time_remaining=0, charge_state=0, voltages_ext=[0, 0, 0, 0], mode=0, fault_bitmask=0
+        ))
+        assert math.isclose(mav.battery_status(battery_id=0).voltage, 72.0, abs_tol=1e-6)
+        assert math.isclose(mav.battery_status(battery_id=1).voltage, 12.4, abs_tol=1e-6)
+        assert math.isnan(mav.battery_status(battery_id=2).voltage)
+
         # 4. sensor_health() verified against injected SYS_STATUS
         sh = mav.sensor_health()
         assert sh.gyro is True and sh.accel is True and sh.mag is False
@@ -2945,6 +2954,23 @@ def test_sensor_and_preflight_diagnostics_offline(tmp_path):
         assert math.isclose(r_both.distance, 4.12, abs_tol=1e-5)
         assert math.isclose(r_both.voltage, 1.85, abs_tol=1e-5)
         assert math.isclose(r_both.max_distance, 40.0)
+
+        # Multi-instance DISTANCE_SENSOR isolation (downward id=0 vs forward proximity id=10)
+        inject(ap.distance_sensor_encode(
+            1001, 20, 4000, 950, 0, 10,
+            mavutil.mavlink.MAV_SENSOR_ROTATION_NONE, 0,
+            0.0, 0.0, [0.0, 0.0, 0.0, 0.0], 95
+        ), ts=t0 + 2.0)
+        assert math.isclose(mav.rangefinder(sensor_id=10).distance, 9.5)
+        assert math.isclose(mav.rangefinder(orientation=mavutil.mavlink.MAV_SENSOR_ROTATION_NONE).distance, 9.5)
+        assert math.isclose(mav.rangefinder(orientation=mavutil.mavlink.MAV_SENSOR_ROTATION_PITCH_270).distance, 4.12, abs_tol=1e-5)
+
+        # Multi-port SERVO_OUTPUT_RAW isolation (port=0 ch 1-16 vs port=1 ch 17-32)
+        inject(ap.servo_output_raw_encode(0, 0, 1100, 1200, 0, 0, 0, 0, 0, 0))
+        inject(ap.servo_output_raw_encode(0, 1, 1700, 1800, 0, 0, 0, 0, 0, 0))
+        assert mav.servo_pwm(1) == 1100
+        assert mav.servo_pwm(17) == 1700
+        assert math.isnan(mav.servo_pwm(33))
 
         # 6. radio_status()
         inject(ap.radio_status_encode(190, 185, 95, 42, 45, 3, 12))

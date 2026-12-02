@@ -1832,11 +1832,15 @@ class _Core:
             cog=cog,
         )
 
-    def battery_status(self, source_system: int|None = None) -> mavtypes.BatteryStatus:
+    def battery_status(self,
+            source_system: int|None = None,
+            battery_id: int = 0
+        ) -> mavtypes.BatteryStatus:
         """Returns detailed battery telemetry from ``BATTERY_STATUS`` (with ``SYS_STATUS`` fallback).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+            battery_id (int): Battery instance ID (``0`` = primary ``BATT1``, ``1`` = ``BATT2``, etc.). Default: ``0``.
 
         Returns:
             mavtypes.BatteryStatus:
@@ -1855,18 +1859,26 @@ class _Core:
               ``voltages`` (splitting packs above ``65.534 V`` across ``65534 mV`` chunks). ``voltage`` is computed by
               summing all non-``65535`` entries, and ``cell_voltages`` reflects those reported entries.
         """
-        m_bat = self.get_msg(msg_type="BATTERY_STATUS", source_system=source_system)
-        m_sys = self.get_msg(msg_type="SYS_STATUS", source_system=source_system)
+        empty = mavtypes.BatteryStatus(
+            voltage=math.nan,
+            current=math.nan,
+            remaining=math.nan,
+            consumed_mah=math.nan,
+            temperature=math.nan,
+            cell_voltages=(),
+            time_remaining=math.nan,
+        )
+        if isinstance(battery_id, bool) or not isinstance(battery_id, int) or battery_id < 0:
+            return empty
+
+        m_bat = self.get_msg(msg_type=f"BATTERY_STATUS[{battery_id}]", source_system=source_system)
+        if m_bat is None:
+            raw_bat = self.get_msg(msg_type="BATTERY_STATUS", source_system=source_system)
+            if raw_bat is not None and int(getattr(raw_bat, "id", 0)) == battery_id:
+                m_bat = raw_bat
+        m_sys = self.get_msg(msg_type="SYS_STATUS", source_system=source_system) if battery_id == 0 else None
         if m_bat is None and m_sys is None:
-            return mavtypes.BatteryStatus(
-                voltage=math.nan,
-                current=math.nan,
-                remaining=math.nan,
-                consumed_mah=math.nan,
-                temperature=math.nan,
-                cell_voltages=(),
-                time_remaining=math.nan,
-            )
+            return empty
 
         cell_voltages: list[float] = []
         voltage = math.nan
@@ -1916,11 +1928,19 @@ class _Core:
             time_remaining=time_remaining,
         )
 
-    def rangefinder(self, source_system: int|None = None) -> mavtypes.Rangefinder:
+    def rangefinder(self,
+            source_system: int|None = None,
+            sensor_id: int|None = None,
+            orientation: int|None = None
+        ) -> mavtypes.Rangefinder:
         """Returns rangefinder / distance sensor measurements from ``DISTANCE_SENSOR`` and/or ``RANGEFINDER``.
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
+            sensor_id (int|None): Optional ``DISTANCE_SENSOR.id`` to select a specific sensor instance
+                (e.g., ``0`` for primary rangefinder; avoids mixing with proximity/obstacle sensors). Default: ``None``.
+            orientation (int|None): Optional ``MAV_SENSOR_ORIENTATION`` filter (e.g.,
+                ``MAV_SENSOR_ROTATION_PITCH_270`` for downward AGL). Default: ``None``.
 
         Returns:
             mavtypes.Rangefinder:
@@ -1932,25 +1952,63 @@ class _Core:
                 - voltage (float): Analog rangefinder voltage in volts (V) from ``RANGEFINDER``.
 
         Note:
-            All unavailable fields are ``NaN``. When both ``DISTANCE_SENSOR`` and ``RANGEFINDER`` have been received,
-            ``distance`` uses the most recently received message.
+            - All unavailable fields are ``NaN``. When both ``DISTANCE_SENSOR`` and ``RANGEFINDER`` match,
+              ``distance`` uses the most recently received message.
+            - On **ArduPilot** vehicles with multiple rangefinders or a 360-degree proximity LiDAR (which also emits
+              ``DISTANCE_SENSOR``), pass ``sensor_id`` or ``orientation`` to isolate the desired sensor.
+            - The ``RANGEFINDER`` message (primary downward sensor) is only merged when ``sensor_id`` is ``None`` or
+              ``0`` and ``orientation`` is ``None`` or ``MAV_SENSOR_ROTATION_PITCH_270``.
         """
-        m_ds = self.get_msg(msg_type="DISTANCE_SENSOR", source_system=source_system)
-        m_rf = self.get_msg(msg_type="RANGEFINDER", source_system=source_system)
+        empty = mavtypes.Rangefinder(
+            distance=math.nan,
+            min_distance=math.nan,
+            max_distance=math.nan,
+            orientation=math.nan,
+            signal_quality=math.nan,
+            voltage=math.nan,
+        )
+        if sensor_id is not None and (isinstance(sensor_id, bool) or not isinstance(sensor_id, int) or sensor_id < 0):
+            return empty
+
+        m_ds = None
+        if sensor_id is not None:
+            m_ds = self.get_msg(msg_type=f"DISTANCE_SENSOR[{sensor_id}]", source_system=source_system)
+            if m_ds is None:
+                raw_ds = self.get_msg(msg_type="DISTANCE_SENSOR", source_system=source_system)
+                if raw_ds is not None and int(getattr(raw_ds, "id", -1)) == sensor_id:
+                    m_ds = raw_ds
+            if m_ds is not None and orientation is not None and int(m_ds.orientation) != orientation:
+                m_ds = None
+        elif orientation is not None:
+            raw_ds = self.get_msg(msg_type="DISTANCE_SENSOR", source_system=source_system)
+            if raw_ds is not None:
+                instances = getattr(raw_ds, "_instances", None)
+                candidates = list(instances.values()) if isinstance(instances, dict) and instances else [raw_ds]
+                matching = [c for c in candidates if int(c.orientation) == orientation]
+                if matching:
+                    m_ds = max(
+                        matching,
+                        key=lambda c: (
+                            getattr(c, "_mavlincs_monotonic_ts", None)
+                            if getattr(c, "_mavlincs_monotonic_ts", None) is not None
+                            else getattr(c, "_timestamp", 0.0)
+                        ),
+                    )
+        else:
+            m_ds = self.get_msg(msg_type="DISTANCE_SENSOR", source_system=source_system)
+
+        use_rf_msg = (
+            sensor_id in (None, 0)
+            and orientation in (None, mavutil.mavlink.MAV_SENSOR_ROTATION_PITCH_270)
+        )
+        m_rf = self.get_msg(msg_type="RANGEFINDER", source_system=source_system) if use_rf_msg else None
         if m_ds is None and m_rf is None:
-            return mavtypes.Rangefinder(
-                distance=math.nan,
-                min_distance=math.nan,
-                max_distance=math.nan,
-                orientation=math.nan,
-                signal_quality=math.nan,
-                voltage=math.nan,
-            )
+            return empty
 
         distance = math.nan
         min_distance = math.nan
         max_distance = math.nan
-        orientation: int|float = math.nan
+        orientation_out: int|float = math.nan
         signal_quality: int|float = math.nan
         voltage = math.nan
 
@@ -1958,21 +2016,30 @@ class _Core:
             distance = m_ds.current_distance / 100.0
             min_distance = m_ds.min_distance / 100.0
             max_distance = m_ds.max_distance / 100.0
-            orientation = int(m_ds.orientation)
+            orientation_out = int(m_ds.orientation)
             sq = getattr(m_ds, "signal_quality", 0)
             if sq > 0:
                 signal_quality = int(sq)
 
         if m_rf is not None:
             voltage = float(m_rf.voltage)
-            if m_ds is None or getattr(m_rf, "_timestamp", 0) >= getattr(m_ds, "_timestamp", 0):
+            if m_ds is None:
+                rf_is_newer = True
+            else:
+                rf_mono = getattr(m_rf, "_mavlincs_monotonic_ts", None)
+                ds_mono = getattr(m_ds, "_mavlincs_monotonic_ts", None)
+                if rf_mono is not None and ds_mono is not None:
+                    rf_is_newer = (rf_mono >= ds_mono)
+                else:
+                    rf_is_newer = (getattr(m_rf, "_timestamp", 0) >= getattr(m_ds, "_timestamp", 0))
+            if rf_is_newer:
                 distance = float(m_rf.distance)
 
         return mavtypes.Rangefinder(
             distance=distance,
             min_distance=min_distance,
             max_distance=max_distance,
-            orientation=orientation,
+            orientation=orientation_out,
             signal_quality=signal_quality,
             voltage=voltage,
         )
@@ -2158,22 +2225,28 @@ class _Core:
         """Returns the current PWM output of a servo channel from ``SERVO_OUTPUT_RAW``.
 
         Args:
-            servo_channel (int): Servo channel (``1``-``16``, or ``1``-``8`` for MAVLink < 2).
+            servo_channel (int): Servo channel (``1``-``32`` on ArduPilot/MAVLink 2).
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
             float: PWM value in microseconds (typically ``1000``-``2000``).
 
         Note:
-            Returns ``NaN`` if no ``SERVO_OUTPUT_RAW`` message has been received.
+            Returns ``NaN`` if ``servo_channel`` is out of range or no matching ``SERVO_OUTPUT_RAW``
+            message has been received.
         """
-        m = self.get_msg(
-           msg_type="SERVO_OUTPUT_RAW",
-           source_system=source_system
-        )
+        if isinstance(servo_channel, bool) or not isinstance(servo_channel, int) or not (1 <= servo_channel <= 32):
+            return math.nan
+        port = (servo_channel - 1) // 16
+        local_ch = ((servo_channel - 1) % 16) + 1
+        m = self.get_msg(msg_type=f"SERVO_OUTPUT_RAW[{port}]", source_system=source_system)
+        if m is None:
+            raw = self.get_msg(msg_type="SERVO_OUTPUT_RAW", source_system=source_system)
+            if raw is not None and int(getattr(raw, "port", 0)) == port:
+                m = raw
         if m is None:
             return math.nan
-        return getattr(m, f"servo{servo_channel}_raw", math.nan)
+        return getattr(m, f"servo{local_ch}_raw", math.nan)
 
     def gimbal_angles(self,
             source_system: int|None = None,
