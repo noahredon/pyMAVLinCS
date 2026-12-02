@@ -27,13 +27,19 @@ class _System(_Core):
         Args:
             force (bool): Whether to perform a forced reboot (not recommended; for reference only). Default: ``False``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **target_component (int): Target MAVLink component ID. Default: ``MAV_COMP_ID_AUTOPILOT1``.
             **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. Default: ``2``.
 
         Returns:
             bool: ``True`` if the reboot command was accepted, ``False`` otherwise.
+
+        Note:
+            Defaults to targeting ``MAV_COMP_ID_AUTOPILOT1`` (avoiding unintended reboot commands or conflicting ACKs
+            from peripheral components sharing the same ``sysid``).
         """
         self.logger.debug("Rebooting..")
         timeout_ack = kwargs.get('timeout_ack', 2)
+        target_component = kwargs.get('target_component', mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to reboot")
             return False
@@ -49,9 +55,9 @@ class _System(_Core):
 
         self.master.mav.command_long_send(
             target_system, # target_system
-            mavutil.mavlink.MAV_COMP_ID_ALL, # target_component
+            target_component, # target_component
             mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, # command
-            1, # confirmation
+            0, # confirmation
             1, # param1 (Autopilot)
             0, # param2 (Companion)
             0, # param3 (Component action)
@@ -61,10 +67,12 @@ class _System(_Core):
             0 # param7 (unused)
         )
 
+        ack_comp = None if target_component == mavutil.mavlink.MAV_COMP_ID_ALL else target_component
         accepted = self.wait_command_ack(
             command=mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
             source_system=target_system,
-            timeout=timeout_ack
+            timeout=timeout_ack,
+            source_component=ack_comp,
         )
         if accepted:
             self.logger.info("Reboot accepted")

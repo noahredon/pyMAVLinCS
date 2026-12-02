@@ -3607,6 +3607,43 @@ def test_vehicle_heartbeat_isolation_offline():
         mav.close()
 
 
+def test_command_target_component_ack_and_confirmation_offline():
+    """Tests set_msg_rate()/reboot() target AUTOPILOT1 with confirmation=0 and wait_command_ack() filters source_component."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        gimbal = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_GIMBAL)
+        sent = []
+
+        def push(src, msg):
+            decoded = mav.master.mav.parse_char(msg.pack(src))
+            mav.mavthread.push_msg(decoded)
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent.append((m.command, m.target_component, m.confirmation))
+                # Peripheral replies UNSUPPORTED first, then autopilot replies ACCEPTED
+                push(gimbal, gimbal.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_UNSUPPORTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+                push(ap, ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+
+        mav.set_additional_send_callback(on_send)
+
+        assert mav.set_msg_rate("ATTITUDE", 10, timeout_ack=1.0) is True
+        assert sent[-1] == (mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0)
+
+        assert mav.reboot(timeout_ack=1.0) is True
+        assert sent[-1] == (mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0)
+    finally:
+        mav.close()
+
+
 def test_safety_guards_and_invalid_inputs(drone):
     # PWM out of bounds [1000, 2000]
     assert drone.set_servo(servo_channel=9, pwm=950) is False

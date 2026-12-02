@@ -590,13 +590,19 @@ class _Core:
             msg_type (str|int): MAVLink message type name (e.g., ``"GLOBAL_POSITION_INT"``) or numeric message ID.
             rate (float): Desired transmission frequency in Hz.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **target_component (int): Target MAVLink component ID. Default: ``MAV_COMP_ID_AUTOPILOT1``.
             **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
             bool: ``True`` if the request was accepted by the flight controller, ``False`` otherwise.
+
+        Note:
+            Defaults to targeting ``MAV_COMP_ID_AUTOPILOT1`` so peripheral components sharing the same ``sysid``
+            (gimbals, cameras, companions) do not emit conflicting ``MAV_RESULT_UNSUPPORTED`` ACKs.
         """
         self.logger.debug("Setting Msg Rate..")
         timeout_ack = kwargs.get('timeout_ack', 2)
+        target_component = kwargs.get('target_component', mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Impossible to set msg rate")
             return False
@@ -621,17 +627,19 @@ class _Core:
 
         self.master.mav.command_long_send(
             target_system, # target_system
-            0, # target_component
+            target_component, # target_component
             mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, # command
-            1, # confirmation
+            0, # confirmation
             msg_id, # param1 (Message ID)
             int(10**6/rate), # param2 (Interval)
             0,0,0,0,0 # param3-7 (unused)
         )
+        ack_comp = None if target_component == mavutil.mavlink.MAV_COMP_ID_ALL else target_component
         accepted = self.wait_command_ack(
             command=mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
             source_system=target_system,
-            timeout=timeout_ack
+            timeout=timeout_ack,
+            source_component=ack_comp,
         )
         if accepted:
             self.logger.info("Msg Rate set")
@@ -647,7 +655,8 @@ class _Core:
     def wait_command_ack(self,
             command: int,
             source_system: int|None = None,
-            timeout: float|None = 2
+            timeout: float|None = 2,
+            source_component: int|None = mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
         ) -> bool|None:
         """Waits to receive a specific ``COMMAND_ACK`` and checks whether the command was accepted.
 
@@ -655,12 +664,15 @@ class _Core:
             command (int): ``MAV_CMD`` identifier to wait for.
             source_system (int|None): MAVLink source system ID of the ``COMMAND_ACK``. Defaults to the master's ID.
             timeout (float|None): Timeout in seconds while waiting for ``COMMAND_ACK``. ``0`` skips waiting (returns ``None``). ``None`` means no timeout.
+            source_component (int|None): MAVLink source component ID of the ``COMMAND_ACK`` (``None`` accepts any component). Default: ``MAV_COMP_ID_AUTOPILOT1``.
 
         Returns:
             bool|None: ``True`` if accepted, ``False`` if refused, or ``None`` if the mission ended or timed out.
 
         Note:
-            Returns ``None`` if ``mission_ended`` is ``True`` or no matching ``COMMAND_ACK`` is received before ``timeout``.
+            - Returns ``None`` if ``mission_ended`` is ``True`` or no matching ``COMMAND_ACK`` is received before ``timeout``.
+            - Defaults to filtering ``source_component=MAV_COMP_ID_AUTOPILOT1`` so peripheral components sharing the
+              same ``sysid`` (gimbals, cameras, companions) cannot intercept or fail autopilot command ACKs.
         """
         if timeout == 0: # No result desired
             self.logger.debug("Zero timeout: not waiting for COMMAND_ACK")
@@ -693,7 +705,8 @@ class _Core:
                 condition=condition,
                 blocking=True,
                 timeout=remaining,
-                source_system=source_system
+                source_system=source_system,
+                source_component=source_component,
             )
             if self.mission_ended:
                 self.logger.critical("Mission stopped: stop waiting for COMMAND_ACK")

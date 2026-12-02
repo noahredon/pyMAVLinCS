@@ -1285,7 +1285,7 @@ class _Missions(_FlightControl):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_MISSION_START, # command
-            1, # confirmation
+            0, # confirmation
             0, # param1 (First Item)
             0, # param2 (Last Item)
             0,0,0,0,0 # param3-7 (unused)
@@ -1389,7 +1389,7 @@ class _Missions(_FlightControl):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE, # command
-            1, # confirmation
+            0, # confirmation
             0, # param1 (0 = pause / hold)
             0,0,0,0,0,0 # param2-7 (unused)
         )
@@ -1507,7 +1507,7 @@ class _Missions(_FlightControl):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_PAUSE_CONTINUE, # command
-            1, # confirmation
+            0, # confirmation
             1, # param1 (1 = continue / resume)
             0,0,0,0,0,0 # param2-7 (unused)
         )
@@ -1585,7 +1585,7 @@ class _Missions(_FlightControl):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_SET_MISSION_CURRENT, # command
-            1, # confirmation
+            0, # confirmation
             float(seq), # param1 (Mission sequence number)
             1.0 if reset else 0.0, # param2 (Reset mission)
             0,0,0,0,0 # param3-7 (unused)
@@ -1653,7 +1653,7 @@ class _Missions(_FlightControl):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_GO_AROUND, # command
-            1, # confirmation
+            0, # confirmation
             float(altitude), # param1 (Climb-out altitude in meters, 0 = default)
             0,0,0,0,0,0 # param2-7 (unused)
         )
@@ -1713,7 +1713,7 @@ class _Missions(_FlightControl):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_RETURN_PATH_START, # command
-            1, # confirmation
+            0, # confirmation
             0,0,0,0,0,0,0 # param1-7 (ignored)
         )
 

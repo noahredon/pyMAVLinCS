@@ -51,7 +51,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_SET_SERVO, # Command to control a servo
-            1, # confirmation
+            0, # confirmation
             servo_channel, # param1 (Instance)
             pwm, # param2 (PWM)
             0,0,0,0,0 # param3-7 (unused)
@@ -127,7 +127,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_PARACHUTE, # command
-            1, # confirmation
+            0, # confirmation
             float(action), # param1 (PARACHUTE_ACTION)
             0,0,0,0,0,0 # param2-7 (unused)
         )
@@ -197,7 +197,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_AIRFRAME_CONFIGURATION, # command
-            1, # confirmation
+            0, # confirmation
             float(landing_gear_id), # param1 (Landing gear ID: -1 for all)
             gear_position, # param2 (Landing gear position: 0=Deploy/Down, 1=Retract/Up)
             0,0,0,0,0 # param3-7 (reserved)
@@ -376,7 +376,7 @@ class _FlightControl(_System):
             target_system,
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            1, float(pitch), float(yaw), float(pitch_rate), float(yaw_rate),
+            0, float(pitch), float(yaw), float(pitch_rate), float(yaw_rate),
             flags, 0, int(gimbal_device_id)
         )
         accepted = self.wait_command_ack(
@@ -429,7 +429,7 @@ class _FlightControl(_System):
             target_system,
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            1, 0, 0, 0, 0,
+            0, 0, 0, 0, 0,
             mavutil.mavlink.GIMBAL_MANAGER_FLAGS_RETRACT, 0, int(gimbal_device_id)
         )
         accepted = self.wait_command_ack(
@@ -482,7 +482,7 @@ class _FlightControl(_System):
             target_system,
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
             mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            1, 0, 0, 0, 0,
+            0, 0, 0, 0, 0,
             mavutil.mavlink.GIMBAL_MANAGER_FLAGS_NEUTRAL, 0, int(gimbal_device_id)
         )
         accepted = self.wait_command_ack(
@@ -538,7 +538,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE, # Command to request a message
-            1, # confirmation
+            0, # confirmation
             mavutil.mavlink.MAVLINK_MSG_ID_HOME_POSITION, # param1 (Message ID)
             0,0,0,0,0,0 # param2-7 (unused)
         )
@@ -853,7 +853,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, # command
-            1, # confirmation
+            0, # confirmation
             1, # param1 (Arm)
             21196 if force else 0, # param2 (Force)
             0,0,0,0,0 # param3-7 (unused)
@@ -919,7 +919,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, # command
-            1, # confirmation
+            0, # confirmation
             0, # param1 (Disarm)
             21196 if force else 0, # param2 (Force)
             0,0,0,0,0 # param3-7 (unused)
@@ -1013,7 +1013,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_SET_MODE, # command
-            1, # confirmation
+            0, # confirmation
             base_mode, # param1 (Mode)
             custom_main_mode, # param2 (Custom Mode)
             custom_sub_mode, # param3 (Custom Submode)
@@ -1401,7 +1401,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, # command
-            1, # confirmation
+            0, # confirmation
             float(effective_speed_type), # param1 (Speed type)
             float(speed), # param2 (Speed in m/s)
             float(throttle), # param3 (Throttle %)
@@ -1483,7 +1483,7 @@ class _FlightControl(_System):
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                 mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, # command
-                1, # confirmation
+                0, # confirmation
                 0,0,0,0,0,0,0 # param1-7 (unused by ArduPilot)
             )
             accepted = self.wait_command_ack(
@@ -1641,7 +1641,7 @@ class _FlightControl(_System):
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                 mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE, # command
-                1, # confirmation
+                0, # confirmation
                 float(altitude), # param1 (altitude)
                 float(frame), # param2 (MAV_FRAME)
                 0,0,0,0,0 # param3-7 (unused)
@@ -1756,7 +1756,7 @@ class _FlightControl(_System):
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                 mavutil.mavlink.MAV_CMD_CONDITION_YAW, # command
-                1, # confirmation
+                0, # confirmation
                 float(heading), # param1 (target angle in degrees [0, 360])
                 float(yaw_rate), # param2 (angular speed in deg/s, 0 = default)
                 float(direction), # param3 (direction: -1 CCW, 0 shortest, +1 CW)
@@ -2208,7 +2208,7 @@ class _FlightControl(_System):
                     target_system, # target_system
                     mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                     mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, # command
-                    1, # confirmation
+                    0, # confirmation
                     effective_pitch, # param1 (Pitch)
                     0,0, # params2-3 (unused)
                     0, #param4 (Yaw)
@@ -2495,7 +2495,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_VTOL_TRANSITION, # command
-            1, # confirmation
+            0, # confirmation
             float(target_state), # param1 (MAV_VTOL_STATE_MC or MAV_VTOL_STATE_FW)
             float(param2), # param2 (0=normal, 1=force immediate on PX4)
             0,0,0,0,0 # param3-7 (unused)
@@ -2598,7 +2598,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH, # command
-            1, # confirmation
+            0, # confirmation
             0,0,0,0,0,0,0 # param1-7 (unused)
         )
 
@@ -3130,7 +3130,7 @@ class _FlightControl(_System):
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_CMD_DO_LAND_START, # command
-            1, # confirmation
+            0, # confirmation
             0,0,0,0,0,0,0 # param1-7 (ignored)
         )
 
