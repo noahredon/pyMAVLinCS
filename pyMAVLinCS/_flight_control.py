@@ -967,27 +967,35 @@ class _FlightControl(_System):
         )
         return bool(mod_changed)
 
+    @staticmethod
+    def _is_finite_number(val) -> bool:
+        """Returns True if ``val`` is a finite int/float (excluding bool)."""
+        return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
+
     def set_gps_pos_target(self,
             latitude: float,
             longitude: float,
             relative_altitude: float,
-            yaw: float = math.nan,
+            yaw: float|None = math.nan,
             target_system: int|None = None
         ) -> bool:
-        """Sends a GPS position setpoint via ``SET_POSITION_TARGET_GLOBAL_INT``.
+        """Sends a GPS position setpoint via ``SET_POSITION_TARGET_GLOBAL_INT`` (or ``MAV_CMD_DO_REPOSITION`` on ArduPlane).
 
         Args:
             latitude (float): Target latitude (deg).
             longitude (float): Target longitude (deg).
             relative_altitude (float): Target altitude relative to HOME (m).
-            yaw (float): Target yaw angle (rad). Default: ``NaN`` (ignored).
+            yaw (float|None): Target yaw angle (rad). Set to ``None`` or ``NaN`` to ignore. Default: ``NaN``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
-            bool: ``True`` if the message was sent, ``False`` otherwise.
+            bool: ``True`` if the setpoint was sent (or accepted on ArduPlane), ``False`` otherwise.
 
         Note:
-            Set ``yaw`` to ``NaN`` if no specific heading is required.
+            - Set ``yaw`` to ``None`` or ``NaN`` if no specific heading is required.
+            - **ArduPlane / QuadPlane**: Because ArduPlane's ``SET_POSITION_TARGET_GLOBAL_INT`` handler ignores
+              ``lat_int``/``lon_int`` (altitude only), this method automatically delegates to ``do_reposition()``
+              (``MAV_CMD_DO_REPOSITION`` in ``MAV_FRAME_GLOBAL_RELATIVE_ALT``). ``yaw`` is ignored on ArduPlane.
         """
         self.logger.debug("Setting GPS position target..")
         if self.mission_ended:
@@ -1000,8 +1008,30 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        for label, val in (("latitude", latitude), ("longitude", longitude), ("relative_altitude", relative_altitude)):
+            if not self._is_finite_number(val):
+                self.logger.error("Invalid %s for set_gps_pos_target: %s (must be finite)", label, val)
+                return False
+
+        ignore_yaw = (yaw is None) or (not isinstance(yaw, bool) and isinstance(yaw, (int, float)) and math.isnan(yaw))
+        if not ignore_yaw and not self._is_finite_number(yaw):
+            self.logger.error("Invalid yaw for set_gps_pos_target: %s (must be finite, NaN, or None)", yaw)
+            return False
+
         if target_system is None:
             target_system = self.master.target_system
+
+        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        if is_ardupilot and any(self._is_vtol_and_fixed_wing(target_system)):
+            if not ignore_yaw:
+                self.logger.warning("yaw parameter is ignored by set_gps_pos_target() on ArduPlane/QuadPlane")
+            return self.do_reposition(
+                latitude=latitude,
+                longitude=longitude,
+                altitude=relative_altitude,
+                frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                target_system=target_system,
+            )
 
         type_mask = 0b000000000000
         for b in [
@@ -1014,9 +1044,11 @@ class _FlightControl(_System):
             mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
         ]:
             type_mask |= b
-        if math.isnan(yaw):
-            yaw = 0
+        if ignore_yaw:
+            yaw_val = 0.0
             type_mask |= mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+        else:
+            yaw_val = float(yaw)
 
         self.master.mav.set_position_target_global_int_send(
             self.time_boot_ms, # time_boot_ms
@@ -1024,12 +1056,12 @@ class _FlightControl(_System):
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, # coordinate_frame
             type_mask, # type_mask
-            int(latitude * 1e7), # lat_int
-            int(longitude * 1e7), # lon_int
-            relative_altitude, # relative_alt
+            int(round(latitude * 1e7)), # lat_int
+            int(round(longitude * 1e7)), # lon_int
+            float(relative_altitude), # relative_alt
             0,0,0, # vx, vy, vz
             0,0,0, # afx, afy, afz
-            yaw,0 # yaw, yaw_rate
+            yaw_val,0 # yaw, yaw_rate
         )
         self.logger.info("GPS position target set")
         return True
@@ -1038,7 +1070,7 @@ class _FlightControl(_System):
             x: float,
             y: float,
             z: float,
-            yaw: float = math.nan,
+            yaw: float|None = math.nan,
             target_system: int|None = None
         ) -> bool:
         """Sends a local NED position setpoint via ``SET_POSITION_TARGET_LOCAL_NED``.
@@ -1047,28 +1079,48 @@ class _FlightControl(_System):
             x (float): Target North coordinate (m).
             y (float): Target East coordinate (m).
             z (float): Target Down coordinate (m).
-            yaw (float): Target yaw angle (rad). Default: ``NaN`` (ignored).
+            yaw (float|None): Target yaw angle (rad). Set to ``None`` or ``NaN`` to ignore. Default: ``NaN``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
             bool: ``True`` if the message was sent, ``False`` otherwise.
 
         Note:
-            Set ``yaw`` to ``NaN`` if no specific heading is required.
+            - Set ``yaw`` to ``None`` or ``NaN`` if no specific heading is required.
+            - **ArduPlane / QuadPlane**: Not supported; returns ``False``.
+              Use ``set_gps_pos_target()`` or ``do_reposition()`` instead.
         """
         self.logger.debug("Setting local position target..")
         if self.mission_ended:
             self.logger.critical("Mission stopped: Impossible to set local position target")
             return False
         if not self.allow_actions:
-            self.logger.error("[FAIL] Actions not allowed: Impossible to set local position target")
+            self.logger.error("Actions not allowed: Impossible to set local position target")
             return False
         if self.master is None:
             self.logger.error("Master object is not defined!")
             return False
 
+        for label, val in (("x", x), ("y", y), ("z", z)):
+            if not self._is_finite_number(val):
+                self.logger.error("Invalid %s for set_local_pos_target: %s (must be finite)", label, val)
+                return False
+
+        ignore_yaw = (yaw is None) or (not isinstance(yaw, bool) and isinstance(yaw, (int, float)) and math.isnan(yaw))
+        if not ignore_yaw and not self._is_finite_number(yaw):
+            self.logger.error("Invalid yaw for set_local_pos_target: %s (must be finite, NaN, or None)", yaw)
+            return False
+
         if target_system is None:
             target_system = self.master.target_system
+
+        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        if is_ardupilot and any(self._is_vtol_and_fixed_wing(target_system)):
+            self.logger.error(
+                "set_local_pos_target() is not supported on ArduPlane/QuadPlane "
+                "(use set_gps_pos_target() or do_reposition() instead)"
+            )
+            return False
 
         type_mask = 0b000000000000
         for b in [
@@ -1081,9 +1133,11 @@ class _FlightControl(_System):
             mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
         ]:
             type_mask |= b
-        if math.isnan(yaw):
-            yaw = 0
+        if ignore_yaw:
+            yaw_val = 0.0
             type_mask |= mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+        else:
+            yaw_val = float(yaw)
 
         self.master.mav.set_position_target_local_ned_send(
             self.time_boot_ms, # time_boot_ms
@@ -1091,10 +1145,10 @@ class _FlightControl(_System):
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_FRAME_LOCAL_NED, # coordinate_frame
             type_mask, # type_mask
-            x, y, z, # x, y, z
+            float(x), float(y), float(z), # x, y, z
             0,0,0, # vx, vy, vz
             0,0,0, # afx, afy, afz
-            yaw,0 # yaw, yaw_rate
+            yaw_val,0 # yaw, yaw_rate
         )
         self.logger.info("Local position target set")
         return True
@@ -1103,7 +1157,7 @@ class _FlightControl(_System):
             vx: float,
             vy: float,
             vz: float,
-            yaw: float = math.nan,
+            yaw: float|None = math.nan,
             target_system: int|None = None
         ) -> bool:
         """Sends a local NED velocity setpoint via ``SET_POSITION_TARGET_LOCAL_NED``.
@@ -1112,11 +1166,16 @@ class _FlightControl(_System):
             vx (float): Velocity towards North in m/s.
             vy (float): Velocity towards East in m/s.
             vz (float): Velocity downwards in m/s.
-            yaw (float): Target yaw angle (rad). Default: ``NaN`` (ignored).
+            yaw (float|None): Target yaw angle (rad). Set to ``None`` or ``NaN`` to ignore. Default: ``NaN``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
 
         Returns:
             bool: ``True`` if the message was sent, ``False`` otherwise.
+
+        Note:
+            - Set ``yaw`` to ``None`` or ``NaN`` if no specific heading is required.
+            - **ArduPlane / QuadPlane**: Not supported; returns ``False``.
+              Use ``change_speed()`` instead.
         """
         self.logger.debug("Setting speed..")
         if self.mission_ended:
@@ -1129,8 +1188,26 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return False
 
+        for label, val in (("vx", vx), ("vy", vy), ("vz", vz)):
+            if not self._is_finite_number(val):
+                self.logger.error("Invalid %s for set_speed: %s (must be finite)", label, val)
+                return False
+
+        ignore_yaw = (yaw is None) or (not isinstance(yaw, bool) and isinstance(yaw, (int, float)) and math.isnan(yaw))
+        if not ignore_yaw and not self._is_finite_number(yaw):
+            self.logger.error("Invalid yaw for set_speed: %s (must be finite, NaN, or None)", yaw)
+            return False
+
         if target_system is None:
             target_system = self.master.target_system
+
+        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        if is_ardupilot and any(self._is_vtol_and_fixed_wing(target_system)):
+            self.logger.error(
+                "set_speed() is not supported on ArduPlane/QuadPlane (use change_speed() instead)"
+            )
+            return False
+
         type_mask = 0b000000000000
         for b in [
             mavutil.mavlink.POSITION_TARGET_TYPEMASK_X_IGNORE,
@@ -1142,20 +1219,22 @@ class _FlightControl(_System):
             mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
         ]:
             type_mask |= b
-        if math.isnan(yaw):
-            yaw = 0
+        if ignore_yaw:
+            yaw_val = 0.0
             type_mask |= mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+        else:
+            yaw_val = float(yaw)
 
         self.master.mav.set_position_target_local_ned_send(
             self.time_boot_ms, # time_boot_ms
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-            mavutil.mavlink.MAV_FRAME_LOCAL_OFFSET_NED, # coordinate_frame
+            mavutil.mavlink.MAV_FRAME_LOCAL_NED, # coordinate_frame
             type_mask, # type_mask
             0,0,0, # x, y, z
-            vx, vy, vz, # vx, vy, vz
+            float(vx), float(vy), float(vz), # vx, vy, vz
             0,0,0, # afx, afy, afz
-            yaw if yaw is not None else 0,0 # yaw, yaw_rate
+            yaw_val,0 # yaw, yaw_rate
         )
         self.logger.debug("Speed set")
         return True

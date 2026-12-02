@@ -1821,6 +1821,64 @@ def test_do_reposition_hold_current_offline():
         mav.close()
 
 
+def test_guided_setpoints_offline():
+    """Tests set_gps_pos_target(), set_local_pos_target(), and set_speed() validation, frames, and ArduPlane handling."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        sent = []
+
+        def inject(msg):
+            decoded = mav.master.mav.parse_char(msg.pack(ap_mav))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        def on_send(m):
+            sent.append(m)
+            if m.get_type() == "COMMAND_INT" and m.command == mavutil.mavlink.MAV_CMD_DO_REPOSITION:
+                inject(ap_mav.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ))
+
+        mav.set_additional_send_callback(on_send)
+
+        # ArduCopter: yaw=None accepted, set_speed uses MAV_FRAME_LOCAL_NED, non-finite inputs rejected
+        inject(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 4, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+        assert mav.set_gps_pos_target(48.85, 2.35, 20.0, yaw=None) is True
+        assert sent[-1].get_type() == "SET_POSITION_TARGET_GLOBAL_INT"
+        assert sent[-1].type_mask & mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+
+        assert mav.set_local_pos_target(10.0, 5.0, -15.0, yaw=None) is True
+        assert sent[-1].get_type() == "SET_POSITION_TARGET_LOCAL_NED"
+        assert sent[-1].coordinate_frame == mavutil.mavlink.MAV_FRAME_LOCAL_NED
+
+        assert mav.set_speed(2.0, -1.0, 0.0, yaw=None) is True
+        assert sent[-1].get_type() == "SET_POSITION_TARGET_LOCAL_NED"
+        assert sent[-1].coordinate_frame == mavutil.mavlink.MAV_FRAME_LOCAL_NED
+
+        assert mav.set_gps_pos_target(math.nan, 2.35, 20.0) is False
+        assert mav.set_local_pos_target(1.0, math.inf, -5.0) is False
+        assert mav.set_speed(1.0, math.nan, 0.0) is False
+        assert mav.set_speed(1.0, 0.0, 0.0, yaw=math.inf) is False
+
+        # ArduPlane (FW & QuadPlane): set_gps_pos_target delegates to DO_REPOSITION; local/speed return False
+        for mav_type in (mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_TYPE_VTOL_QUADROTOR):
+            inject(ap_mav.heartbeat_encode(
+                mav_type, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 15, mavutil.mavlink.MAV_STATE_ACTIVE
+            ))
+            assert mav.set_gps_pos_target(48.86, 2.36, 50.0) is True
+            assert sent[-1].get_type() == "COMMAND_INT"
+            assert sent[-1].command == mavutil.mavlink.MAV_CMD_DO_REPOSITION
+            assert mav.set_local_pos_target(10.0, 0.0, -50.0) is False
+            assert mav.set_speed(15.0, 0.0, 0.0) is False
+    finally:
+        mav.close()
+
+
 def test_set_home_offline():
     """Tests set_home() and set_home_current_pos() validation, allow_actions guard, and COMMAND_ACK handling."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
