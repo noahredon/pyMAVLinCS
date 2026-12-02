@@ -57,6 +57,15 @@ class _Core:
         if hasattr(mavutil.mavlink, name)
     ))
 
+    _ROVER_MAV_TYPES = tuple(dict.fromkeys(
+        getattr(mavutil.mavlink, name)
+        for name in (
+            "MAV_TYPE_GROUND_ROVER",
+            "MAV_TYPE_SURFACE_BOAT",
+        )
+        if hasattr(mavutil.mavlink, name)
+    ))
+
     def __init__(self,
             address: str,
             baud: int = 57600,

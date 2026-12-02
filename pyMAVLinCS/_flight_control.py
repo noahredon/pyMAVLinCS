@@ -721,6 +721,12 @@ class _FlightControl(_System):
 
         Returns:
             bool: ``True`` if the vehicle was armed, ``False`` otherwise.
+
+        Note:
+            On **ArduPilot**, if the vehicle is in an initialization mode (``INITIALISING`` / ``INITIALIZING`` /
+            ``PREFLIGHT`` / ``CALIBRATION``), arming is refused unless ``force=True``. If the current mode does not
+            allow arming for the detected vehicle class (Copter, Plane/QuadPlane, Rover/Boat, or Sub), ``arm()``
+            automatically switches to ``GUIDED`` before sending the arm command.
         """
         self.logger.info("Arming..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -749,13 +755,21 @@ class _FlightControl(_System):
                 self.logger.error("Initializing: impossible to arm")
                 return False
 
-            non_armable_modes = {
-                "LAND", "QLAND", "TEST", "FOLLOW", "RTL", "QRTL",
-                "FLOWHOLD", "BRAKE", "CIRCLE", "SMART_RTL", "SMARTRTL",
-                "AUTO", "AUTO_RTL", "FLIP", "SYSTEMID", "AVOID_ADSB", "AUTOROTATE",
-            }
-            if self.vehicle_type_int(source_system=target_system) in self._COPTER_MAV_TYPES:
-                non_armable_modes.add("AUTOTUNE")
+            vtype = self.vehicle_type_int(source_system=target_system)
+            if vtype in self._COPTER_MAV_TYPES:
+                non_armable_modes = {
+                    "AUTO", "AUTO_RTL", "AUTOTUNE", "AVOID_ADSB", "AUTOROTATE",
+                    "BRAKE", "CIRCLE", "FLIP", "FOLLOW", "LAND", "RTL",
+                    "SMART_RTL", "SMARTRTL", "SYSTEMID",
+                }
+            elif vtype == mavutil.mavlink.MAV_TYPE_FIXED_WING or vtype in self._VTOL_MAV_TYPES:
+                non_armable_modes = {"RTL", "QLAND", "QRTL"}
+            elif vtype in self._ROVER_MAV_TYPES:
+                non_armable_modes = {"RTL", "SMART_RTL", "SMARTRTL"}
+            elif vtype == mavutil.mavlink.MAV_TYPE_SUBMARINE:
+                non_armable_modes = set()
+            else:
+                non_armable_modes = {"RTL", "SMART_RTL", "SMARTRTL", "LAND", "QLAND", "QRTL"}
 
             if custom_mode in non_armable_modes:
                 self.logger.warning("Mode %s not armable: trying to change mode to GUIDED", custom_mode)

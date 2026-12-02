@@ -1152,9 +1152,29 @@ def test_arm_non_armable_modes_offline():
             (mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0.0),
         ]
 
-    # 4. ArduPlane AUTOTUNE (8) IS armable -> arms directly without switching to GUIDED
-    ok, mode, cmds = run_arm_case(mavutil.mavlink.MAV_TYPE_FIXED_WING, 8)
-    assert ok is True and mode == "AUTOTUNE"
+    # 4. ArduPlane armable modes (AUTOTUNE=8, AUTO=10, CIRCLE=1) -> arm directly without switching to GUIDED
+    for plane_mode_id, expected_name in ((8, "AUTOTUNE"), (10, "AUTO"), (1, "CIRCLE")):
+        ok, mode, cmds = run_arm_case(mavutil.mavlink.MAV_TYPE_FIXED_WING, plane_mode_id)
+        assert ok is True and mode == expected_name
+        assert cmds == [(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0.0)]
+
+    # 5. ArduCopter FLOWHOLD (22) IS armable -> arms directly
+    ok, mode, cmds = run_arm_case(mavutil.mavlink.MAV_TYPE_QUADROTOR, 22)
+    assert ok is True and mode == "FLOWHOLD"
+    assert cmds == [(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0.0)]
+
+    # 6. Rover: RTL(11)/SMART_RTL(12) switch to GUIDED(15); AUTO(10)/FOLLOW(6) arm directly
+    for rover_non_armable in (11, 12):
+        ok, mode, cmds = run_arm_case(mavutil.mavlink.MAV_TYPE_GROUND_ROVER, rover_non_armable)
+        assert ok is True and mode == "GUIDED"
+        assert cmds == [(mavutil.mavlink.MAV_CMD_DO_SET_MODE, 15.0), (mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0.0)]
+    for rover_armable in (10, 6):
+        ok, _, cmds = run_arm_case(mavutil.mavlink.MAV_TYPE_GROUND_ROVER, rover_armable)
+        assert ok is True and cmds == [(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0.0)]
+
+    # 7. ArduSub: all modes arm directly (e.g., AUTO=3)
+    ok, mode, cmds = run_arm_case(mavutil.mavlink.MAV_TYPE_SUBMARINE, 3)
+    assert ok is True and mode == "AUTO"
     assert cmds == [(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0.0)]
 
 
