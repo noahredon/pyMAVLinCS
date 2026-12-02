@@ -16,6 +16,56 @@ from pyMAVLinCS._flight_control import _FlightControl
 class _Missions(_FlightControl):
     """MAVLink Mission, Geofence, and Rally Point protocol handling and mission file I/O."""
 
+    _GLOBAL_MISSION_FRAMES = frozenset((
+        mavutil.mavlink.MAV_FRAME_GLOBAL,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT_INT,
+    ))
+    _LOCAL_MISSION_FRAMES = frozenset((
+        mavutil.mavlink.MAV_FRAME_LOCAL_NED,
+        mavutil.mavlink.MAV_FRAME_LOCAL_ENU,
+        mavutil.mavlink.MAV_FRAME_LOCAL_OFFSET_NED,
+        mavutil.mavlink.MAV_FRAME_LOCAL_FRD,
+        mavutil.mavlink.MAV_FRAME_LOCAL_FLU,
+        mavutil.mavlink.MAV_FRAME_BODY_NED,
+        mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED,
+        mavutil.mavlink.MAV_FRAME_BODY_FRD,
+    ))
+    # Mission commands whose x/y fields carry coordinates (aligned with ArduPilot AP_Mission::stored_in_location)
+    _LOCATION_MISSION_COMMANDS = frozenset((
+        mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+        mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM,
+        mavutil.mavlink.MAV_CMD_NAV_LOITER_TURNS,
+        mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME,
+        mavutil.mavlink.MAV_CMD_NAV_LAND,
+        mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+        mavutil.mavlink.MAV_CMD_NAV_LAND_LOCAL,
+        mavutil.mavlink.MAV_CMD_NAV_TAKEOFF_LOCAL,
+        mavutil.mavlink.MAV_CMD_NAV_FOLLOW,
+        mavutil.mavlink.MAV_CMD_NAV_CONTINUE_AND_CHANGE_ALT,
+        mavutil.mavlink.MAV_CMD_NAV_LOITER_TO_ALT,
+        mavutil.mavlink.MAV_CMD_NAV_SPLINE_WAYPOINT,
+        mavutil.mavlink.MAV_CMD_NAV_GUIDED_ENABLE,
+        mavutil.mavlink.MAV_CMD_DO_SET_HOME,
+        mavutil.mavlink.MAV_CMD_DO_RETURN_PATH_START,
+        mavutil.mavlink.MAV_CMD_DO_LAND_START,
+        mavutil.mavlink.MAV_CMD_DO_GO_AROUND,
+        mavutil.mavlink.MAV_CMD_DO_SET_ROI_LOCATION,
+        mavutil.mavlink.MAV_CMD_DO_SET_ROI,
+        mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF,
+        mavutil.mavlink.MAV_CMD_NAV_VTOL_LAND,
+        mavutil.mavlink.MAV_CMD_NAV_PAYLOAD_PLACE,
+        mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION,
+        mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION,
+        mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION,
+        mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_EXCLUSION,
+        mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT,
+        mavutil.mavlink.MAV_CMD_NAV_RALLY_POINT,
+    ))
+
     def send_waypoint(self,
             waypoint_index: int,
             frame: int = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
@@ -40,9 +90,9 @@ class _Missions(_FlightControl):
             param2 (float): Command-specific ``param2``.
             param3 (float): Command-specific ``param3``.
             param4 (float): Command-specific ``param4``.
-            x (float): Local X position in meters, or global latitude in degrees.
-            y (float): Local Y position in meters, or global longitude in degrees.
-            z (float): Altitude in meters (relative or absolute, depending on ``frame``).
+            x (float): Local X position in meters, global latitude in degrees, or raw ``param5`` for non-location commands.
+            y (float): Local Y position in meters, global longitude in degrees, or raw ``param6`` for non-location commands.
+            z (float): Altitude in meters (relative or absolute, depending on ``frame``), or ``param7`` for non-location commands.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
 
@@ -62,28 +112,13 @@ class _Missions(_FlightControl):
 
         if target_system is None:
             target_system = self.master.target_system
-        if frame in [
-            mavutil.mavlink.MAV_FRAME_GLOBAL,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT_INT
-            ]:
-            x = x * 1e7
-            y = y * 1e7
-        elif frame in [
-            mavutil.mavlink.MAV_FRAME_LOCAL_NED,
-            mavutil.mavlink.MAV_FRAME_LOCAL_ENU,
-            mavutil.mavlink.MAV_FRAME_LOCAL_OFFSET_NED,
-            mavutil.mavlink.MAV_FRAME_LOCAL_FRD,
-            mavutil.mavlink.MAV_FRAME_LOCAL_FLU,
-            mavutil.mavlink.MAV_FRAME_BODY_NED,
-            mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED,
-            mavutil.mavlink.MAV_FRAME_BODY_FRD
-            ]:
-            x = x * 1e4
-            y = y * 1e4
+        if command in self._LOCATION_MISSION_COMMANDS:
+            if frame in self._GLOBAL_MISSION_FRAMES:
+                x = x * 1e7
+                y = y * 1e7
+            elif frame in self._LOCAL_MISSION_FRAMES:
+                x = x * 1e4
+                y = y * 1e4
         self.master.mav.mission_item_int_send(
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
@@ -507,25 +542,6 @@ class _Missions(_FlightControl):
         if target_system is None:
             target_system = self.master.target_system
 
-        global_frames = (
-            mavutil.mavlink.MAV_FRAME_GLOBAL,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT_INT,
-        )
-        local_frames = (
-            mavutil.mavlink.MAV_FRAME_LOCAL_NED,
-            mavutil.mavlink.MAV_FRAME_LOCAL_ENU,
-            mavutil.mavlink.MAV_FRAME_LOCAL_OFFSET_NED,
-            mavutil.mavlink.MAV_FRAME_LOCAL_FRD,
-            mavutil.mavlink.MAV_FRAME_LOCAL_FLU,
-            mavutil.mavlink.MAV_FRAME_BODY_NED,
-            mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED,
-            mavutil.mavlink.MAV_FRAME_BODY_FRD,
-        )
-
         start_time = time.monotonic()
 
         # Step 1: Request mission count (MISSION_REQUEST_LIST -> MISSION_COUNT)
@@ -662,11 +678,11 @@ class _Missions(_FlightControl):
 
                 x_val = float(m.x)
                 y_val = float(m.y)
-                if msg_type == "MISSION_ITEM_INT":
-                    if m.frame in global_frames:
+                if msg_type == "MISSION_ITEM_INT" and int(m.command) in self._LOCATION_MISSION_COMMANDS:
+                    if m.frame in self._GLOBAL_MISSION_FRAMES:
                         x_val /= 1e7
                         y_val /= 1e7
-                    elif m.frame in local_frames:
+                    elif m.frame in self._LOCAL_MISSION_FRAMES:
                         x_val /= 1e4
                         y_val /= 1e4
 

@@ -1455,6 +1455,62 @@ def test_download_mission_offline_handshake_and_retries():
         mav.close()
 
 
+def test_non_location_mission_items_scaling_offline():
+    """Tests that send_waypoint() and download_mission() do not scale x/y on non-location commands."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def push(msg):
+            decoded = mav.master.mav.parse_char(msg.pack(ap_mav))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        push(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+
+        sent = []
+        mav.set_additional_send_callback(lambda m: sent.append(m))
+
+        # Upload: location command scales by 1e7, non-location commands stay unscaled even in GLOBAL frame
+        assert mav.send_waypoint(1, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, command=mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, x=48.85, y=2.35, z=30.0) is True
+        assert (sent[-1].x, sent[-1].y) == (int(48.85 * 1e7), int(2.35 * 1e7))
+
+        assert mav.send_waypoint(2, frame=mavutil.mavlink.MAV_FRAME_GLOBAL, command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, param1=-45.0, x=16, y=0, z=0.0) is True
+        assert (sent[-1].x, sent[-1].y) == (16, 0)
+
+        assert mav.send_waypoint(3, frame=mavutil.mavlink.MAV_FRAME_GLOBAL, command=mavutil.mavlink.MAV_CMD_DO_DIGICAM_CONTROL, x=1, y=2, z=0.0) is True
+        assert (sent[-1].x, sent[-1].y) == (1, 2)
+
+        # Download: ArduPilot sends frame=MAV_FRAME_GLOBAL (0) for non-location commands -> must remain unscaled
+        wire_items = [
+            (0, mavutil.mavlink.MAV_FRAME_GLOBAL, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, int(48.85 * 1e7), int(2.35 * 1e7), 50.0),
+            (1, mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, int(48.86 * 1e7), int(2.36 * 1e7), 30.0),
+            (2, mavutil.mavlink.MAV_FRAME_GLOBAL, mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, 16, 0, 0.0),
+            (3, mavutil.mavlink.MAV_FRAME_GLOBAL, mavutil.mavlink.MAV_CMD_DO_DIGICAM_CONTROL, 1, 2, 0.0),
+        ]
+
+        def on_dl(m):
+            if m.get_type() == "MISSION_REQUEST_LIST":
+                push(ap_mav.mission_count_encode(mav.master.source_system, mav.master.source_component, len(wire_items)))
+            elif m.get_type() == "MISSION_REQUEST_INT":
+                seq, frame, cmd, x, y, z = wire_items[m.seq]
+                push(ap_mav.mission_item_int_encode(
+                    mav.master.source_system, mav.master.source_component, seq, frame, cmd, 0, 1, 0, 0, 0, 0, x, y, z
+                ))
+
+        mav.set_additional_send_callback(on_dl)
+        downloaded = mav.download_mission(timeout=2.0)
+        assert len(downloaded) == 3
+        assert math.isclose(downloaded[0].x, 48.86, abs_tol=1e-6) and math.isclose(downloaded[0].y, 2.36, abs_tol=1e-6)
+        assert (downloaded[1].x, downloaded[1].y) == (16.0, 0.0)
+        assert (downloaded[2].x, downloaded[2].y) == (1.0, 2.0)
+    finally:
+        mav.close()
+
+
 def test_set_current_waypoint_offline():
     """Tests set_current_waypoint() offline: input validation, ArduPilot vs PX4 seq=-1, reset flag, and denied ACK."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
