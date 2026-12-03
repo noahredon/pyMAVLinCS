@@ -913,7 +913,11 @@ class _Missions(_FlightControl):
             bool: True if the geofence was accepted by the flight controller, False otherwise.
 
         Note:
-            - All geofence items must use a global coordinate frame.
+            - All geofence items must use a global coordinate frame with finite latitude in ``[-90, 90]`` and
+              longitude in ``[-180, 180]``.
+            - Before uploading, ``upload_geofence()`` validates ArduPilot's structural rules: each polygon must
+              consist of ``param1`` contiguous vertices of the same command and vertex count (``[3, 255]``), and
+              at most one ``MAV_CMD_NAV_FENCE_RETURN_POINT`` is allowed.
             - To remove all geofence items, call ``clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_FENCE)``.
         """
         if not fence_items:
@@ -946,6 +950,11 @@ class _Missions(_FlightControl):
         )
 
         normalized: list[mavtypes.MissionItem] = []
+        expecting_poly_cmd: int|None = None
+        remaining_vertices: int = 0
+        expected_poly_size: int = 0
+        seen_return_point: bool = False
+
         for idx, item in enumerate(fence_items):
             if isinstance(item, mavtypes.MissionItem):
                 wp = item
@@ -997,13 +1006,66 @@ class _Missions(_FlightControl):
             if wp.frame not in valid_frames:
                 self.logger.error("Fence item #%s has unsupported frame %s (must be a global MAV_FRAME_GLOBAL*)", idx, wp.frame)
                 return False
-            if wp.command in polygon_cmds and (wp.param1 < 3 or wp.param1 > 255):
-                self.logger.error("Fence polygon item #%s has invalid vertex count param1=%s (must be in [3, 255])", idx, wp.param1)
+            if not (math.isfinite(wp.x) and math.isfinite(wp.y) and math.isfinite(wp.z)):
+                self.logger.error("Fence item #%s has non-finite coordinates: (%s, %s, %s)", idx, wp.x, wp.y, wp.z)
                 return False
-            if wp.command in circle_cmds and (not math.isfinite(wp.param1) or wp.param1 <= 0):
-                self.logger.error("Fence circle item #%s has invalid radius param1=%s (must be > 0)", idx, wp.param1)
+            if not (-90.0 <= wp.x <= 90.0) or not (-180.0 <= wp.y <= 180.0):
+                self.logger.error("Fence item #%s has out-of-range coordinates: lat=%s, lon=%s", idx, wp.x, wp.y)
                 return False
+
+            if wp.command in polygon_cmds:
+                if not math.isfinite(wp.param1) or not float(wp.param1).is_integer() or wp.param1 < 3 or wp.param1 > 255:
+                    self.logger.error("Fence polygon item #%s has invalid vertex count param1=%s (must be an integer in [3, 255])", idx, wp.param1)
+                    return False
+                vcount = int(wp.param1)
+                if remaining_vertices == 0:
+                    expecting_poly_cmd = wp.command
+                    expected_poly_size = vcount
+                    remaining_vertices = vcount
+                else:
+                    if wp.command != expecting_poly_cmd:
+                        self.logger.error(
+                            "Fence polygon item #%s changed command mid-polygon (expected %s, got %s)",
+                            idx, expecting_poly_cmd, wp.command,
+                        )
+                        return False
+                    if vcount != expected_poly_size:
+                        self.logger.error(
+                            "Fence polygon item #%s has mismatched vertex count param1=%s (expected %s)",
+                            idx, vcount, expected_poly_size,
+                        )
+                        return False
+                remaining_vertices -= 1
+            elif wp.command in circle_cmds:
+                if remaining_vertices > 0:
+                    self.logger.error(
+                        "Fence circle item #%s interrupts an incomplete polygon (%s vertices still expected)",
+                        idx, remaining_vertices,
+                    )
+                    return False
+                if not math.isfinite(wp.param1) or wp.param1 <= 0:
+                    self.logger.error("Fence circle item #%s has invalid radius param1=%s (must be > 0)", idx, wp.param1)
+                    return False
+            elif wp.command == mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT:
+                if remaining_vertices > 0:
+                    self.logger.error(
+                        "Fence return point at item #%s interrupts an incomplete polygon (%s vertices still expected)",
+                        idx, remaining_vertices,
+                    )
+                    return False
+                if seen_return_point:
+                    self.logger.error("Multiple MAV_CMD_NAV_FENCE_RETURN_POINT items are not allowed (duplicate at #%s)", idx)
+                    return False
+                seen_return_point = True
+
             normalized.append(wp)
+
+        if remaining_vertices != 0:
+            self.logger.error(
+                "Incomplete geofence polygon: expected %s more vertex item(s) for command %s",
+                remaining_vertices, expecting_poly_cmd,
+            )
+            return False
 
         return self.upload_mission(
             waypoints=normalized,

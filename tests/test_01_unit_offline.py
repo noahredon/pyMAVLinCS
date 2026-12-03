@@ -1877,6 +1877,22 @@ def test_rally_points_and_geofence_offline():
         assert mav.upload_geofence([
             MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT, frame=mavutil.mavlink.MAV_FRAME_LOCAL_NED, x=0.0, y=0.0, z=0.0)
         ]) is False  # Non-global frame
+        assert mav.upload_geofence([
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, param1=3, x=48.0, y=2.0, z=0.0),
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, param1=3, x=48.1, y=2.0, z=0.0),
+        ]) is False  # Incomplete polygon (2 of 3 vertices)
+        assert mav.upload_geofence([
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, param1=3, x=48.0, y=2.0, z=0.0),
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION, param1=3, x=48.1, y=2.0, z=0.0),
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, param1=3, x=48.1, y=2.1, z=0.0),
+        ]) is False  # Mixed polygon type mid-polygon
+        assert mav.upload_geofence([
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT, x=48.0, y=2.0, z=0.0),
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT, x=48.1, y=2.1, z=0.0),
+        ]) is False  # Duplicate return point
+        assert mav.upload_geofence([
+            MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION, param1=50.0, x=95.0, y=2.0, z=0.0),
+        ]) is False  # Latitude out of [-90, 90]
 
         # 2. Simulate full MAVLink 2 mission/fence/rally storage on autopilot
         ap_mav = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
