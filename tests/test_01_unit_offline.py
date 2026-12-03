@@ -2054,8 +2054,8 @@ def test_loiter_altitude_and_heading_commands_offline():
         mav.close()
 
 
-def test_do_reposition_hold_current_offline():
-    """Tests do_reposition() hold-current coordinate substitution on ArduPilot vs raw NaN/0 on PX4."""
+def test_do_reposition_hold_current_offline(caplog):
+    """Tests do_reposition() hold-current substitution and ArduPilot speed/yaw warnings vs PX4."""
     mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
     try:
         mav.master.target_system = 1
@@ -2101,11 +2101,31 @@ def test_do_reposition_hold_current_offline():
 
         assert mav.do_reposition(latitude=48.86, longitude=2.36, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT, timeout_ack=1.0) is False
 
-        # PX4: NaN / 0 are preserved as-is
+        # ArduCopter warns when speed > 0 or finite yaw is passed
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_reposition(latitude=48.86, longitude=2.36, altitude=30.0, speed=8.0, yaw=1.5, timeout_ack=1.0) is True
+        assert "change_speed()" in caplog.text
+        assert "change_heading()" in caplog.text
+
+        # ArduRover supports speed > 0 (no speed warning), still warns on yaw
+        inject(ap_mav.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_GROUND_ROVER, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 15, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_reposition(latitude=48.86, longitude=2.36, altitude=0.0, speed=3.0, yaw=1.0, timeout_ack=1.0) is True
+        assert "change_speed()" not in caplog.text
+        assert "change_heading()" in caplog.text
+
+        # PX4: NaN / 0 are preserved as-is, and speed / yaw do not warn
         inject(ap_mav.heartbeat_encode(
             mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4, 0, 0, mavutil.mavlink.MAV_STATE_ACTIVE
         ))
-        assert mav.do_reposition(latitude=48.86, longitude=2.36, timeout_ack=1.0) is True
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_reposition(latitude=48.86, longitude=2.36, speed=8.0, yaw=1.5, timeout_ack=1.0) is True
+        assert "DO_REPOSITION" not in caplog.text
         assert recorded[-1][:3] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, int(48.86 * 1e7), int(2.36 * 1e7))
         assert math.isnan(recorded[-1][3])
         assert mav.do_reposition(altitude=50.0, timeout_ack=1.0) is True

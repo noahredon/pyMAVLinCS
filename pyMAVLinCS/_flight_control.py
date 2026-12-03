@@ -1890,10 +1890,10 @@ class _FlightControl(_System):
                 - ``MAV_FRAME_GLOBAL``: Altitude (MSL).
                 - ``MAV_FRAME_GLOBAL_RELATIVE_ALT``: Altitude relative to the HOME position.
                 - ``MAV_FRAME_GLOBAL_TERRAIN_ALT``: Altitude relative to terrain height (requires rangefinder or terrain database).
-            speed (float): Desired ground speed in m/s (``-1.0`` or ``0.0`` uses the vehicle's default waypoint speed).
+            speed (float): Desired ground speed in m/s (``-1.0`` or ``0.0`` uses the vehicle's default waypoint speed). Ignored by ArduCopter, ArduPlane/QuadPlane, and ArduSub (supported on PX4 and ArduPilot Rover/Boat); use ``change_speed()`` on ArduPilot aircraft.
             loiter_radius (float): [Fixed-Wing only] Loiter radius in meters around the target point (``0.0`` uses the default autopilot parameter).
             ccw (bool): [Fixed-Wing only] Counter-clockwise loiter direction (``False`` = clockwise, ``True`` = counter-clockwise). Overrides ``yaw`` on ArduPlane.
-            yaw (float): Target yaw in radians (``NaN`` to let the autopilot control heading). Ignored on ArduPlane when ``ccw`` is used.
+            yaw (float): Target yaw in radians (``NaN`` to let the autopilot control heading). Supported on PX4; ignored by ArduPilot (use ``change_heading()`` or ``set_gps_pos_target()`` on ArduCopter, or ``ccw`` for orbit direction on ArduPlane).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **force_guided (bool): Switch to ``GUIDED`` / ``HOLD`` mode before sending the command. Default: ``False``.
             **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
@@ -1908,7 +1908,11 @@ class _FlightControl(_System):
               and/or altitude from ``position_gps()`` (requires a cached ``GLOBAL_POSITION_INT`` message). For
               ``MAV_FRAME_GLOBAL_TERRAIN_ALT`` / ``MAV_FRAME_GLOBAL_TERRAIN_ALT_INT``, an explicit finite ``altitude``
               must be provided.
-            - On **PX4**, ``0`` / ``NaN`` fields are forwarded directly per the MAVLink specification.
+            - **ArduPilot ignored parameters**: ArduCopter, ArduPlane/QuadPlane, and ArduSub ignore ``speed``, and
+              all ArduPilot vehicle types ignore ``yaw`` as a heading setpoint. Passing ``speed > 0`` or a finite
+              ``yaw`` on those ArduPilot vehicles logs a warning; use ``change_speed()`` / ``change_heading()`` /
+              ``set_gps_pos_target()`` instead.
+            - On **PX4**, ``0`` / ``NaN`` fields, ``speed``, and ``yaw`` are forwarded directly per the MAVLink specification.
         """
         self.logger.debug("Sending DO_REPOSITION..")
         force_guided = kwargs.get('force_guided', False)
@@ -1932,11 +1936,34 @@ class _FlightControl(_System):
             target_system = self.master.target_system
 
         is_on_ardupilot = bool(self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
-        is_copter = bool(self.vehicle_type_int(source_system=target_system) in self._COPTER_MAV_TYPES)
-        is_fixed_wing = bool(self.vehicle_type_int(source_system=target_system) in (
+        vtype = self.vehicle_type_int(source_system=target_system)
+        is_copter = bool(vtype in self._COPTER_MAV_TYPES)
+        is_fixed_wing = bool(vtype in (
             mavutil.mavlink.MAV_TYPE_FIXED_WING,
             *self._VTOL_MAV_TYPES,
         ))
+        is_rover = bool(vtype in self._ROVER_MAV_TYPES)
+
+        if is_on_ardupilot:
+            if speed is not None and not math.isnan(speed) and speed > 0 and not is_rover:
+                self.logger.warning(
+                    "DO_REPOSITION 'speed' (param1=%s) is ignored by ArduPilot on this vehicle type "
+                    "(only Rover/Boat supports it); use change_speed() instead",
+                    speed,
+                )
+            if yaw is not None and not math.isnan(yaw):
+                if is_fixed_wing:
+                    self.logger.warning(
+                        "DO_REPOSITION 'yaw' (param4=%s) is ignored on ArduPlane "
+                        "(param4 controls loiter direction via 'ccw')",
+                        yaw,
+                    )
+                else:
+                    self.logger.warning(
+                        "DO_REPOSITION 'yaw' (param4=%s) is ignored by ArduPilot; "
+                        "use change_heading() or set_gps_pos_target() instead",
+                        yaw,
+                    )
 
         lat_missing = (latitude is None or math.isnan(latitude))
         lon_missing = (longitude is None or math.isnan(longitude))
