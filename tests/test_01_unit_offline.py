@@ -2059,6 +2059,13 @@ def test_loiter_altitude_and_heading_commands_offline():
         assert recorded[-1][0:2] == ("INT", mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_ALTITUDE)
         assert recorded[-1][5] == 2.5 and recorded[-1][9] == 90.0
 
+        # 3b. change_speed() with rate on ArduPlane -> MAV_CMD_GUIDED_CHANGE_SPEED (AIRSPEED only)
+        assert mav.change_speed(20.0, speed_type=mavutil.mavlink.SPEED_TYPE_AIRSPEED, rate=1.5, timeout_ack=1.0) is True
+        assert recorded[-1][0:2] == ("INT", mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_SPEED)
+        assert recorded[-1][3:6] == (float(mavutil.mavlink.SPEED_TYPE_AIRSPEED), 20.0, 1.5)
+        assert mav.change_speed(20.0, speed_type=mavutil.mavlink.SPEED_TYPE_GROUNDSPEED, rate=1.5, timeout_ack=1.0) is False
+        assert mav.change_speed(20.0, speed_type=mavutil.mavlink.SPEED_TYPE_AIRSPEED, rate=-1.0, timeout_ack=1.0) is False
+
         # 4. change_heading() on ArduPlane: COG + DEFAULT cancel
         assert mav.change_heading(135.0, heading_type=mavutil.mavlink.HEADING_TYPE_COURSE_OVER_GROUND, max_accel=4.0, timeout_ack=1.0) is True
         assert recorded[-1][0:2] == ("INT", mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_HEADING)
@@ -2078,6 +2085,10 @@ def test_loiter_altitude_and_heading_commands_offline():
         assert mav.change_altitude(20.0, rate=1.0, timeout_ack=1.0) is True
         assert recorded[-1][0:2] == ("INT", mavutil.mavlink.MAV_CMD_DO_REPOSITION)
         assert recorded[-1][9] == 20.0
+
+        # 5b. change_speed() with rate on ArduCopter ignores rate and falls back to DO_CHANGE_SPEED
+        assert mav.change_speed(6.0, rate=1.0, timeout_ack=1.0) is True
+        assert recorded[-1][0:2] == ("LONG", mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED)
 
         # 6. change_heading() on ArduCopter -> MAV_CMD_CONDITION_YAW (absolute, relative, and invalid kwargs)
         assert mav.change_heading(-1.0) is False

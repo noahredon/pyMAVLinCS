@@ -1350,10 +1350,15 @@ class _FlightControl(_System):
             speed: float = -1.0,
             speed_type: int = mavutil.mavlink.SPEED_TYPE_GROUNDSPEED,
             throttle: float = -1.0,
+            rate: float|None = None,
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Changes the vehicle's target speed and/or throttle setpoint using ``MAV_CMD_DO_CHANGE_SPEED``.
+        """Changes the vehicle's target speed and/or throttle setpoint.
+
+        - When ``rate=None`` (default): sends ``MAV_CMD_DO_CHANGE_SPEED``.
+        - When ``rate`` is specified (``>= 0``) on **ArduPlane**: sends ``MAV_CMD_GUIDED_CHANGE_SPEED``
+          (``GUIDED`` mode, ``SPEED_TYPE_AIRSPEED`` only) to slew airspeed smoothly at up to ``rate`` m/s².
 
         The value persists until it is overridden or there is a flight mode change.
 
@@ -1361,14 +1366,17 @@ class _FlightControl(_System):
             speed (float): Target speed in m/s (``-1.0`` indicates no change; ``-2.0`` on ArduPlane restores default airspeed).
 
                 - On ArduCopter: must be strictly positive (``> 0``).
-                - On ArduPlane (``SPEED_TYPE_AIRSPEED``): must be within ``[AIRSPEED_MIN, AIRSPEED_MAX]``, or ``-2.0``.
+                - On ArduPlane (``SPEED_TYPE_AIRSPEED``): must be within ``[AIRSPEED_MIN, AIRSPEED_MAX]``, or ``-2.0`` (``> 0`` when ``rate`` is set).
             speed_type (int): ``SPEED_TYPE`` | Type of speed controlled by ``speed``:
 
                 - ``SPEED_TYPE_AIRSPEED``: Airspeed (treated as groundspeed on ArduCopter for GCS compatibility).
                 - ``SPEED_TYPE_GROUNDSPEED``: Groundspeed (horizontal NE speed on ArduCopter, min groundspeed on ArduPlane).
                 - ``SPEED_TYPE_CLIMB_SPEED``: Climb speed (ArduCopter only).
                 - ``SPEED_TYPE_DESCENT_SPEED``: Descent speed (ArduCopter only).
-            throttle (float): Target throttle percentage in ``(0, 100]`` (``-1.0`` indicates no change). Used on ArduPlane when speed is not changed.
+            throttle (float): Target throttle percentage in ``(0, 100]`` (``-1.0`` indicates no change). Used on ArduPlane when speed is not changed (ignored when ``rate`` is set).
+            rate (float|None): Optional acceleration limit in m/s² (``0.0`` = maximum acceleration) using
+                ``MAV_CMD_GUIDED_CHANGE_SPEED`` (ArduPlane ``GUIDED`` mode and ``SPEED_TYPE_AIRSPEED`` only;
+                ignored with a warning on other vehicle types). ``None`` uses ``MAV_CMD_DO_CHANGE_SPEED``. Default: ``None``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
@@ -1376,11 +1384,13 @@ class _FlightControl(_System):
             bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - On **ArduPlane**, the vehicle must be in ``GUIDED`` or ``AUTO`` mode for this command to be accepted.
+            - On **ArduPlane**, ``MAV_CMD_DO_CHANGE_SPEED`` requires ``GUIDED`` or ``AUTO`` mode, while
+              ``MAV_CMD_GUIDED_CHANGE_SPEED`` (``rate != None``) requires ``GUIDED`` mode and
+              ``SPEED_TYPE_AIRSPEED`` with ``speed`` inside ``[AIRSPEED_MIN, AIRSPEED_MAX]``.
             - On **ArduPilot Rover / Boat**, ``speed`` must be strictly positive (``> 0``), ``throttle`` is ignored,
               and ``SPEED_TYPE_CLIMB_SPEED`` / ``SPEED_TYPE_DESCENT_SPEED`` are not supported.
         """
-        self.logger.debug("Sending DO_CHANGE_SPEED..")
+        self.logger.debug("Sending speed change command (speed=%s, type=%s, throttle=%s, rate=%s)..", speed, speed_type, throttle, rate)
         timeout_ack = kwargs.get('timeout_ack', 2)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to change speed")
@@ -1393,6 +1403,9 @@ class _FlightControl(_System):
             return False
         if math.isnan(speed) or math.isinf(speed) or math.isnan(throttle) or math.isinf(throttle):
             self.logger.error("Invalid NaN/Inf value for change_speed (speed=%s, throttle=%s)", speed, throttle)
+            return False
+        if rate is not None and (isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0):
+            self.logger.error("Invalid speed change rate: %s (must be >= 0 or None)", rate)
             return False
         if speed_type not in (
             mavutil.mavlink.SPEED_TYPE_AIRSPEED,
@@ -1416,43 +1429,79 @@ class _FlightControl(_System):
         vtype = self.vehicle_type_int(source_system=target_system)
         is_copter = bool(vtype in self._COPTER_MAV_TYPES)
         is_rover = bool(vtype in self._ROVER_MAV_TYPES)
+        is_plane = bool(vtype in (mavutil.mavlink.MAV_TYPE_FIXED_WING, *self._VTOL_MAV_TYPES))
 
-        if is_on_ardupilot and is_copter:
-            if throttle != -1.0:
-                self.logger.warning("Throttle parameter (param3) is ignored on ArduCopter")
-                throttle = -1.0
+        if rate is not None and is_on_ardupilot and is_plane:
+            if speed_type != mavutil.mavlink.SPEED_TYPE_AIRSPEED:
+                self.logger.error(
+                    "MAV_CMD_GUIDED_CHANGE_SPEED (rate != None) only supports SPEED_TYPE_AIRSPEED on ArduPlane"
+                )
+                return False
             if speed <= 0:
-                self.logger.error("On ArduCopter, target speed must be strictly positive (got %s)", speed)
-                return False
-
-        if is_on_ardupilot and is_rover:
-            if speed_type in (mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, mavutil.mavlink.SPEED_TYPE_DESCENT_SPEED):
-                self.logger.error("CLIMB_SPEED and DESCENT_SPEED are not supported on ArduPilot Rover/Boat")
+                self.logger.error(
+                    "MAV_CMD_GUIDED_CHANGE_SPEED requires a strictly positive airspeed on ArduPlane (got %s)",
+                    speed,
+                )
                 return False
             if throttle != -1.0:
-                self.logger.warning("Throttle parameter (param3) is ignored on ArduPilot Rover/Boat")
-                throttle = -1.0
-            if speed <= 0:
-                self.logger.error("On ArduPilot Rover/Boat, target speed must be strictly positive (got %s)", speed)
-                return False
+                self.logger.warning("Throttle parameter is ignored when using MAV_CMD_GUIDED_CHANGE_SPEED (rate != None)")
+            self.master.mav.command_int_send(
+                target_system, # target_system
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+                mavutil.mavlink.MAV_FRAME_GLOBAL, # frame (unused)
+                mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_SPEED, # command
+                0, # current (unused)
+                0, # autocontinue (unused)
+                float(mavutil.mavlink.SPEED_TYPE_AIRSPEED), # param1 (Speed type)
+                float(speed), # param2 (Target airspeed in m/s)
+                float(rate), # param3 (Max acceleration in m/s^2; 0 = max)
+                0.0, # param4 (unused)
+                0, # x (unused)
+                0, # y (unused)
+                0.0 # z (unused)
+            )
+            cmd_id = mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_SPEED
+        else:
+            if rate is not None:
+                self.logger.warning("Speed acceleration 'rate' parameter is only supported on ArduPlane; ignoring rate=%s", rate)
 
-        # On ArduPlane, SPEED_TYPE_GROUNDSPEED does not ignore speed=-1.0 before checking throttle;
-        # using SPEED_TYPE_AIRSPEED when speed==-1.0 ensures only throttle_cruise is updated.
-        effective_speed_type = mavutil.mavlink.SPEED_TYPE_AIRSPEED if speed == -1.0 else speed_type
+            if is_on_ardupilot and is_copter:
+                if throttle != -1.0:
+                    self.logger.warning("Throttle parameter (param3) is ignored on ArduCopter")
+                    throttle = -1.0
+                if speed <= 0:
+                    self.logger.error("On ArduCopter, target speed must be strictly positive (got %s)", speed)
+                    return False
 
-        self.master.mav.command_long_send(
-            target_system, # target_system
-            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-            mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, # command
-            0, # confirmation
-            float(effective_speed_type), # param1 (Speed type)
-            float(speed), # param2 (Speed in m/s)
-            float(throttle), # param3 (Throttle %)
-            0,0,0,0 # param4-7 (Reserved)
-        )
+            if is_on_ardupilot and is_rover:
+                if speed_type in (mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, mavutil.mavlink.SPEED_TYPE_DESCENT_SPEED):
+                    self.logger.error("CLIMB_SPEED and DESCENT_SPEED are not supported on ArduPilot Rover/Boat")
+                    return False
+                if throttle != -1.0:
+                    self.logger.warning("Throttle parameter (param3) is ignored on ArduPilot Rover/Boat")
+                    throttle = -1.0
+                if speed <= 0:
+                    self.logger.error("On ArduPilot Rover/Boat, target speed must be strictly positive (got %s)", speed)
+                    return False
+
+            # On ArduPlane, SPEED_TYPE_GROUNDSPEED does not ignore speed=-1.0 before checking throttle;
+            # using SPEED_TYPE_AIRSPEED when speed==-1.0 ensures only throttle_cruise is updated.
+            effective_speed_type = mavutil.mavlink.SPEED_TYPE_AIRSPEED if speed == -1.0 else speed_type
+
+            self.master.mav.command_long_send(
+                target_system, # target_system
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, # command
+                0, # confirmation
+                float(effective_speed_type), # param1 (Speed type)
+                float(speed), # param2 (Speed in m/s)
+                float(throttle), # param3 (Throttle %)
+                0,0,0,0 # param4-7 (Reserved)
+            )
+            cmd_id = mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED
 
         accepted = self.wait_command_ack(
-            command=mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+            command=cmd_id,
             source_system=target_system,
             timeout=timeout_ack
         )
@@ -1622,7 +1671,13 @@ class _FlightControl(_System):
             bool: True if the command was accepted by the flight controller, False otherwise.
 
         Note:
-            - When using ``rate`` on ArduPlane, it strictly denies ``altitude == 0`` or ``altitude == -1`` and requires ``GUIDED`` mode.
+            - On **ArduPlane** with ``rate=None``, ``MAV_CMD_DO_CHANGE_ALTITUDE`` updates ``next_WP_loc`` and
+              unconditionally returns ``MAV_RESULT_ACCEPTED`` for any valid global frame without checking the
+              current flight mode (so it returns ``True`` even in ``MANUAL``/``FBWA``/``QHOVER`` where the target
+              is not followed, and in ``AUTO`` it only overrides the current waypoint until the next waypoint is
+              reached).
+            - When using ``rate`` on **ArduPlane**, ``MAV_CMD_GUIDED_CHANGE_ALTITUDE`` strictly requires ``GUIDED``
+              mode and denies ``altitude == 0`` or ``altitude == -1``.
         """
         self.logger.info("Changing target altitude to %s m (frame=%s, rate=%s)..", altitude, frame, rate)
         timeout_ack = kwargs.get('timeout_ack', 2)
