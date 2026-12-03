@@ -458,21 +458,33 @@ class _System(_Core):
         return f"{fval:.6f}".rstrip("0").rstrip(".")
 
     @staticmethod
-    def _parse_param_file(filepath: str|os.PathLike) -> dict[str, float]:
-        """Parses an ArduPilot (.param/.parm) or QGroundControl (.params) parameter file into a dict."""
+    def _parse_param_file_with_types(filepath: str|os.PathLike) -> tuple[dict[str, float], dict[str, int]]:
+        """Parses an ArduPilot (.param/.parm) or QGroundControl (.params) file into (values, optional MAV_PARAM_TYPEs)."""
         path = Path(filepath)
         params: dict[str, float] = {}
+        param_types: dict[str, int] = {}
+        valid_param_types = {
+            k for k in mavutil.mavlink.enums["MAV_PARAM_TYPE"]
+            if k != mavutil.mavlink.MAV_PARAM_TYPE_ENUM_END
+        }
         with path.open("r", encoding="utf-8") as fh:
             for line_no, raw_line in enumerate(fh, start=1):
                 line = raw_line.split("#", 1)[0].strip()
                 if not line:
                     continue
                 tokens = line.replace(",", " ").split()
+                ptype: int|None = None
                 if len(tokens) == 2:
                     name, val_str = tokens[0], tokens[1]
                 elif len(tokens) == 5:
                     # QGroundControl .params format: Vehicle-Id Component-Id Name Value Type
                     name, val_str = tokens[2], tokens[3]
+                    try:
+                        ptype = int(tokens[4])
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid MAV_PARAM_TYPE at line {line_no}: {tokens[4]!r}") from exc
+                    if ptype not in valid_param_types:
+                        raise ValueError(f"Unsupported MAV_PARAM_TYPE at line {line_no}: {ptype}")
                 else:
                     raise ValueError(f"Invalid parameter entry at line {line_no}: {raw_line.strip()!r}")
 
@@ -485,6 +497,16 @@ class _System(_Core):
                 if not math.isfinite(val):
                     raise ValueError(f"Non-finite parameter value at line {line_no}: {val_str!r}")
                 params[name] = val
+                if ptype is not None:
+                    param_types[name] = ptype
+                else:
+                    param_types.pop(name, None)
+        return params, param_types
+
+    @staticmethod
+    def _parse_param_file(filepath: str|os.PathLike) -> dict[str, float]:
+        """Parses an ArduPilot (.param/.parm) or QGroundControl (.params) parameter file into a dict."""
+        params, _ = _System._parse_param_file_with_types(filepath)
         return params
 
     def export_parameters(self,
@@ -556,7 +578,8 @@ class _System(_Core):
             filepath (str|os.PathLike): Path to the parameter file to load.
             apply (bool): If ``True``, writes each parameter to the flight controller using ``write_parameter()``. If ``False``, only parses and returns the dictionary without sending anything. Default: ``True``.
             target_system (int|None): Target MAVLink system ID (used when ``apply=True``). Defaults to the master's ID.
-            **skip_unchanged (bool): When ``apply=True``, skips writing parameters whose cached value already matches within ``tolerance`` (speeds up restoring full backups). Default: ``False``.
+            **skip_unchanged (bool): When ``apply=True``, skips writing parameters whose current value already matches within ``tolerance`` (speeds up restoring full backups). If the local parameter cache is empty or incomplete, automatically preloads it via ``get_all_parameters(use_cache=True)``. Default: ``False``.
+            **cache_timeout (float|None): Timeout in seconds when preloading the parameter table for ``skip_unchanged=True``. Default: ``15.0``.
             **timeout_ack (float|None): Per-parameter ``PARAM_VALUE`` confirmation timeout in seconds. Default: ``2.0``.
             **retry_timeout (float): Per-parameter retry timeout in seconds. Default: ``0.5``.
             **max_retries (int): Per-parameter max retries on timeout. Default: ``3``.
@@ -567,9 +590,13 @@ class _System(_Core):
                 - When ``apply=False``: Dictionary of all parsed parameters, or ``None`` if reading/parsing failed.
                 - When ``apply=True``: Dictionary of parameters successfully applied/confirmed on the vehicle, or
                   ``None`` if the file could not be read or actions are blocked.
+
+        Note:
+            When loading 5-column QGroundControl ``.params`` files, column 5 (``MAV_PARAM_TYPE``) is forwarded
+            to ``write_parameter()`` instead of forcing ``MAV_PARAM_TYPE_REAL32``.
         """
         try:
-            parsed = _System._parse_param_file(filepath)
+            parsed, param_types = _System._parse_param_file_with_types(filepath)
         except (OSError, ValueError) as exc:
             self.logger.error("Failed to load parameter file '%s': %s", filepath, exc)
             return None
@@ -591,6 +618,7 @@ class _System(_Core):
             target_system = self.master.target_system
 
         skip_unchanged = bool(kwargs.get('skip_unchanged', False))
+        cache_timeout = kwargs.get('cache_timeout', 15.0)
         timeout_ack = kwargs.get('timeout_ack', 2.0)
         retry_timeout = float(kwargs.get('retry_timeout', 0.5))
         max_retries = int(kwargs.get('max_retries', 3))
@@ -599,8 +627,24 @@ class _System(_Core):
             tolerance = float(tolerance)
 
         param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
-        pstate = self.master.param_state.get(param_key)
-        cached_params = pstate.params if pstate is not None else {}
+        cached_params: dict[str, float] = {}
+        if skip_unchanged:
+            preloaded = self.get_all_parameters(
+                timeout=cache_timeout,
+                target_system=target_system,
+                use_cache=True,
+                retry_timeout=retry_timeout,
+                max_retries=max_retries,
+            )
+            if preloaded is not None:
+                cached_params = preloaded
+            else:
+                pstate = self.master.param_state.get(param_key)
+                cached_params = pstate.params if pstate is not None else {}
+                self.logger.warning(
+                    "Unable to preload full parameter table for skip_unchanged; falling back to existing cache (%d params)",
+                    len(cached_params),
+                )
 
         applied: dict[str, float] = {}
         for name, value in parsed.items():
@@ -617,7 +661,7 @@ class _System(_Core):
             ok = self.write_parameter(
                 parameter=name,
                 value=value,
-                param_type=mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+                param_type=param_types.get(name, mavutil.mavlink.MAV_PARAM_TYPE_REAL32),
                 target_system=target_system,
                 timeout_ack=timeout_ack,
                 retry_timeout=retry_timeout,

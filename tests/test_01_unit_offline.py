@@ -3538,6 +3538,26 @@ def test_all_parameters_and_param_files_offline(tmp_path):
         assert math.isclose(param_store[1][1], 1.25)
         assert math.isclose(param_store[2][1], 750.0)
 
+        # QGC 5-column Type (6 = MAV_PARAM_TYPE_INT32) is forwarded when applying; invalid Type is rejected
+        written.clear()
+        applied_all = mav.load_parameters(mixed_file, apply=True, skip_unchanged=False, timeout_ack=1.0)
+        assert applied_all is not None and len(applied_all) == 4
+        written_types = {w[0]: w[2] for w in written}
+        assert written_types["ARMING_CHECK"] == mavutil.mavlink.MAV_PARAM_TYPE_INT32
+        assert written_types["PILOT_THR_FILT"] == mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+
+        bad_type_file = tmp_path / "bad_type.params"
+        bad_type_file.write_text("1\t1\tARMING_CHECK\t0\t99\n", encoding="utf-8")
+        assert mav.load_parameters(bad_type_file, apply=False) is None
+
+        # skip_unchanged=True on an empty cache automatically preloads via PARAM_REQUEST_LIST and skips unchanged params
+        mav.master.param_state[(1, 1)].params.clear()
+        mav._param_counts.clear()
+        written.clear()
+        applied_preloaded = mav.load_parameters(mixed_file, apply=True, skip_unchanged=True, timeout_ack=1.0)
+        assert applied_preloaded is not None and len(applied_preloaded) == 4
+        assert written == []
+
         # 5. Parse real ArduPilot .parm files shipped in tests/ardupilot/Tools/autotest/default_params
         default_params_dir = Path(__file__).resolve().parent / "ardupilot" / "Tools" / "autotest" / "default_params"
         if default_params_dir.is_dir():
