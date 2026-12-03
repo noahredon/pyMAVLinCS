@@ -199,6 +199,7 @@ class _Core:
         self._all_heartbeat_mono: dict[int, float] = {}
         self._vehicle_heartbeats: dict[int, object] = {}
         self._gimbal_attitudes: dict[tuple[int, int], object] = {}
+        self._param_counts: dict[tuple[int, int], int] = {}
         self._lost_systems: set[int] = set()
         self._connection_lost_callback: Callable|None = None
         self._connection_restored_callback: Callable|None = None
@@ -375,6 +376,7 @@ class _Core:
                 self._all_heartbeat_mono.clear()
                 self._vehicle_heartbeats.clear()
                 self._gimbal_attitudes.clear()
+                self._param_counts.clear()
                 self._lost_systems.clear()
             self.master.first_byte = False
             self.master.mav.set_callback(self._recv_msg_callback)
@@ -486,6 +488,7 @@ class _Core:
             self._all_heartbeat_mono.clear()
             self._vehicle_heartbeats.clear()
             self._gimbal_attitudes.clear()
+            self._param_counts.clear()
             self._lost_systems.clear()
         
         # Close master MAVLink connection
@@ -924,6 +927,11 @@ class _Core:
                 dev_id = int(getattr(m, "gimbal_device_id", 0) or m.get_srcComponent())
                 with self._link_lock:
                     self._gimbal_attitudes[(sysid, dev_id)] = m
+            elif m.get_type() == "PARAM_VALUE":
+                pcount = int(getattr(m, "param_count", 0))
+                if pcount > 0:
+                    with self._link_lock:
+                        self._param_counts[(m.get_srcSystem(), m.get_srcComponent())] = pcount
             if self._additional_recv_msg_callback is not None:
                 self._additional_recv_msg_callback(m)
         except Exception:

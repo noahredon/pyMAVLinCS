@@ -542,6 +542,64 @@ def test_get_and_write_parameter_offline():
         mav.close()
 
 
+def test_parameter_bitmask_precision_and_cache_safety_offline():
+    """Tests exact integer/bitmask verification, cache preservation on timeouts, and component-scoped param_count."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        cam = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_CAMERA)
+        reply_mode = {"active": True, "bitmask_reply": 176126}
+
+        def push(sender, name: str, val: float, count: int, idx: int):
+            pkt = sender.param_value_encode(
+                name.encode("ascii"), float(val), mavutil.mavlink.MAV_PARAM_TYPE_REAL32, count, idx
+            ).pack(sender)
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+
+        def on_send(m):
+            if not reply_mode["active"]:
+                return
+            mtype = m.get_type()
+            if mtype == "PARAM_SET":
+                pid = (m.param_id.decode("ascii", errors="ignore") if isinstance(m.param_id, bytes) else str(m.param_id)).rstrip("\x00")
+                if pid == "LOG_BITMASK":
+                    push(ap, pid, reply_mode["bitmask_reply"], 2, 0)
+                elif pid == "PILOT_THR_FILT":
+                    push(ap, pid, m.param_value, 2, 1)
+            elif mtype == "PARAM_REQUEST_LIST":
+                push(ap, "LOG_BITMASK", 176127, 2, 0)
+                push(ap, "PILOT_THR_FILT", 0.1, 2, 1)
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. Bitmask 1-bit mismatch (176126 vs 176127) must fail; exact match & float32 0.1 must succeed
+        assert mav.write_parameter("LOG_BITMASK", 176127, timeout_ack=0.5) is False
+        reply_mode["bitmask_reply"] = 176127
+        assert mav.write_parameter("LOG_BITMASK", 176127, timeout_ack=0.5) is True
+        assert mav.write_parameter("PILOT_THR_FILT", 0.1, timeout_ack=0.5) is True
+
+        # 2. Failed get_all_parameters() / timed-out write_parameter() must NOT wipe previously cached table
+        table = mav.get_all_parameters(timeout=1.0)
+        assert table == {"LOG_BITMASK": 176127.0, "PILOT_THR_FILT": pytest.approx(0.1, rel=1e-6)}
+        reply_mode["active"] = False
+        assert mav.write_parameter("LOG_BITMASK", 0, timeout_ack=0.05, retry_timeout=0.04, max_retries=0) is False
+        assert mav.get_all_parameters(timeout=0.05, retry_timeout=0.04, max_retries=0, use_cache=False) is None
+        assert mav.get_all_parameters(timeout=0, use_cache=True) == table
+
+        # 3. Companion PARAM_VALUE(param_count=1) must not spoof autopilot param_count; autopilot count change invalidates cache
+        push(cam, "CAM_MODE", 1.0, 1, 0)
+        assert mav.get_all_parameters(timeout=0, use_cache=True) == table
+        push(ap, "LOG_BITMASK", 176127, 5, 65535)
+        assert mav.get_all_parameters(timeout=0, use_cache=True) is None
+        push(ap, "LOG_BITMASK", 176127, 1, 65535)
+        assert mav.get_all_parameters(timeout=0, use_cache=True) is None
+    finally:
+        mav.close()
+
+
 def test_landing_and_return_path_commands_offline():
     mav = MAVLinCS(
         address="udpin:127.0.0.1:0",

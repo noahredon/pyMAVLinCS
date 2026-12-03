@@ -85,6 +85,38 @@ class _System(_Core):
             self.logger.error("Rebooting failed")
         return bool(accepted)
 
+    @staticmethod
+    def _decode_param_id(param_id: str|bytes) -> str:
+        """Decodes a MAVLink ``param_id`` field into a NUL-stripped ASCII string."""
+        if isinstance(param_id, bytes):
+            return param_id.decode("ascii", errors="ignore").rstrip("\x00")
+        return str(param_id).rstrip("\x00")
+
+    @staticmethod
+    def _param_values_match(actual: float, expected: float|int, tolerance: float|None = None) -> bool:
+        """Compares a confirmed MAVLink parameter value against an expected value.
+
+        When ``tolerance`` is ``None`` (default):
+        - Integers (or whole floats) within the exact IEEE-754 float32 integer range
+          ``[-16777216, 16777216]`` (``±2^24``) require exact equality so bitmasks and
+          large integer parameters (e.g., ``LOG_BITMASK``, ``ARMING_CHECK``) never
+          false-match on a 1-bit difference.
+        - Other floating-point values use ``math.isclose(..., rel_tol=1e-6, abs_tol=1e-6)``.
+
+        When ``tolerance`` is explicitly provided, uses ``math.isclose(..., rel_tol=tolerance, abs_tol=tolerance)``.
+        """
+        actual_f = float(actual)
+        expected_f = float(expected)
+        if tolerance is not None:
+            tol = float(tolerance)
+            return math.isclose(actual_f, expected_f, rel_tol=tol, abs_tol=tol)
+        if (
+            (isinstance(expected, int) and not isinstance(expected, bool) and abs(expected) <= 16777216)
+            or (isinstance(expected, float) and expected.is_integer() and abs(expected) <= 16777216.0)
+        ):
+            return actual_f == expected_f
+        return math.isclose(actual_f, expected_f, rel_tol=1e-6, abs_tol=1e-6)
+
     def get_parameter(self,
             parameter: str,
             use_cache: bool = False,
@@ -132,54 +164,71 @@ class _System(_Core):
             self.logger.warning("Zero timeout: not waiting for parameter %s", parameter)
             return math.nan
 
-        if pstate is not None:
-            pstate.params.pop(parameter, None)
+        received = {"done": False, "value": math.nan}
 
-        start_time = time.monotonic()
-        last_send_time = start_time
-        self.master.mav.param_request_read_send(
-            target_system,
-            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
-            parameter.encode("ascii"),
-            -1
-        )
+        def _param_read_hook(_mavfile, msg):
+            if (
+                msg.get_type() == "PARAM_VALUE"
+                and msg.get_srcSystem() == target_system
+                and msg.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+            ):
+                pcount = int(getattr(msg, "param_count", 0))
+                if pcount > 0:
+                    with self._link_lock:
+                        self._param_counts[param_key] = pcount
+                if _System._decode_param_id(msg.param_id) == parameter:
+                    received["value"] = float(msg.param_value)
+                    received["done"] = True
 
-        retries = 0
-        while True:
-            if self.mission_ended:
-                self.logger.critical("Mission stopped: stop waiting for parameter %s", parameter)
-                return math.nan
+        self.master.message_hooks = [*self.master.message_hooks, _param_read_hook]
+        try:
+            start_time = time.monotonic()
+            last_send_time = start_time
+            self.master.mav.param_request_read_send(
+                target_system,
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                parameter.encode("ascii"),
+                -1
+            )
 
-            pstate = self.master.param_state.get(param_key)
-            if pstate is not None and parameter in pstate.params:
-                val = float(pstate.params[parameter])
-                self.logger.info("Got parameter %s = %s", parameter, val)
-                return val
-
-            now = time.monotonic()
-            if timeout is not None and now - start_time >= timeout:
-                self.logger.error("Timeout: unable to read parameter %s", parameter)
-                return math.nan
-
-            if now - last_send_time >= retry_timeout:
-                retries += 1
-                if retries > max_retries:
-                    self.logger.error("Failed to read parameter %s: max retries (%s) exceeded", parameter, max_retries)
+            retries = 0
+            while True:
+                if self.mission_ended:
+                    self.logger.critical("Mission stopped: stop waiting for parameter %s", parameter)
                     return math.nan
 
-                self.logger.warning(
-                    "No PARAM_VALUE received for %s: retrying PARAM_REQUEST_READ (attempt %s/%s)..",
-                    parameter, retries, max_retries
-                )
-                last_send_time = time.monotonic()
-                self.master.mav.param_request_read_send(
-                    target_system,
-                    mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
-                    parameter.encode("ascii"),
-                    -1
-                )
+                if received["done"]:
+                    val = received["value"]
+                    self.logger.info("Got parameter %s = %s", parameter, val)
+                    return val
 
-            time.sleep(0.02)
+                now = time.monotonic()
+                if timeout is not None and now - start_time >= timeout:
+                    self.logger.error("Timeout: unable to read parameter %s", parameter)
+                    return math.nan
+
+                if now - last_send_time >= retry_timeout:
+                    retries += 1
+                    if retries > max_retries:
+                        self.logger.error("Failed to read parameter %s: max retries (%s) exceeded", parameter, max_retries)
+                        return math.nan
+
+                    self.logger.warning(
+                        "No PARAM_VALUE received for %s: retrying PARAM_REQUEST_READ (attempt %s/%s)..",
+                        parameter, retries, max_retries
+                    )
+                    last_send_time = time.monotonic()
+                    self.master.mav.param_request_read_send(
+                        target_system,
+                        mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                        parameter.encode("ascii"),
+                        -1
+                    )
+
+                time.sleep(0.02)
+        finally:
+            if self.master is not None:
+                self.master.message_hooks = [h for h in self.master.message_hooks if h is not _param_read_hook]
 
     def request_all_parameters(self, target_system: int|None = None) -> bool:
         """Requests the flight controller to stream all its parameters (``PARAM_REQUEST_LIST``) so they are cached.
@@ -228,6 +277,14 @@ class _System(_Core):
         Returns:
             dict[str, float]|None: Dictionary mapping parameter names to float values (sorted alphabetically), or
             ``None`` if aborted, timed out, or failed.
+
+        Note:
+            - Parameters are accumulated into a local dictionary and only replace the cached table once all
+              indices have been received, so a failed or timed-out download never wipes out a previously
+              cached table.
+            - If the autopilot's ``param_count`` changes (e.g. after toggling an ArduPilot ``*_ENABLE``
+              parameter), ``use_cache=True`` detects the mismatch and an in-progress download restarts
+              cleanly.
         """
         self.logger.info("Downloading full parameter table..")
         use_cache = bool(kwargs.get('use_cache', False))
@@ -246,13 +303,21 @@ class _System(_Core):
 
         param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
         pstate = self.master.param_state.get(param_key)
-        last_pv = self.get_msg(msg_type="PARAM_VALUE", source_system=target_system)
+        with self._link_lock:
+            expected_count = self._param_counts.get(param_key, 0)
+        if expected_count == 0:
+            last_pv = self.get_msg(msg_type="PARAM_VALUE", source_system=target_system)
+            if (
+                last_pv is not None
+                and last_pv.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+                and getattr(last_pv, "param_count", 0) > 0
+            ):
+                expected_count = int(last_pv.param_count)
         if (
             use_cache
             and pstate is not None
-            and last_pv is not None
-            and getattr(last_pv, "param_count", 0) > 0
-            and len(pstate.params) >= int(last_pv.param_count)
+            and expected_count > 0
+            and len(pstate.params) == expected_count
         ):
             return {name: float(val) for name, val in sorted(pstate.params.items())}
 
@@ -260,9 +325,9 @@ class _System(_Core):
             self.logger.warning("Zero timeout: not waiting for parameter table")
             return None
 
-        # Track received indices via a temporary pymavlink message_hook while
-        # pymavlink itself stores parameter values in self.master.param_state.
-        state = {"count": 0, "indices": set()}
+        # Accumulate received parameters locally via a temporary pymavlink message_hook so
+        # a failed or aborted download never clears an existing cached parameter table.
+        state = {"count": 0, "indices": set(), "params": {}, "count_changed": False}
 
         def _param_hook(_mavfile, msg):
             if (
@@ -272,13 +337,18 @@ class _System(_Core):
             ):
                 pcount = int(msg.param_count)
                 pidx = int(msg.param_index)
+                pid = _System._decode_param_id(msg.param_id)
                 if pcount > 0:
+                    with self._link_lock:
+                        self._param_counts[param_key] = pcount
+                    if state["count"] > 0 and pcount != state["count"]:
+                        state["indices"].clear()
+                        state["params"].clear()
+                        state["count_changed"] = True
                     state["count"] = pcount
-                if 0 <= pidx < 65535:
+                if 0 <= pidx < 65535 and (state["count"] == 0 or pidx < state["count"]) and pid:
                     state["indices"].add(pidx)
-
-        if pstate is not None:
-            pstate.params.clear()
+                    state["params"][pid] = float(msg.param_value)
 
         self.master.message_hooks = [*self.master.message_hooks, _param_hook]
         try:
@@ -297,13 +367,31 @@ class _System(_Core):
                     self.logger.critical("Mission stopped: aborting parameter download")
                     return None
 
+                if state["count_changed"]:
+                    state["count_changed"] = False
+                    last_seen_len = len(state["indices"])
+                    last_activity = time.monotonic()
+                    retries = 0
+                    self.logger.warning(
+                        "Autopilot parameter count changed mid-download (%d): restarting parameter list request..",
+                        state["count"]
+                    )
+                    self.master.mav.param_request_list_send(
+                        target_system,
+                        mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+                    )
+                    continue
+
                 count = state["count"]
                 cur_len = len(state["indices"])
 
                 if count > 0 and cur_len >= count:
-                    pstate = self.master.param_state.get(param_key)
-                    params = pstate.params if pstate is not None else {}
-                    result = {name: float(val) for name, val in sorted(params.items())}
+                    if param_key not in self.master.param_state:
+                        self.master.param_state[param_key] = mavutil.param_state()
+                    self.master.param_state[param_key].params = dict(state["params"])
+                    with self._link_lock:
+                        self._param_counts[param_key] = count
+                    result = {name: float(val) for name, val in sorted(state["params"].items())}
                     self.logger.info("Downloaded complete parameter table (%d parameters)", len(result))
                     return result
 
@@ -472,7 +560,7 @@ class _System(_Core):
             **timeout_ack (float|None): Per-parameter ``PARAM_VALUE`` confirmation timeout in seconds. Default: ``2.0``.
             **retry_timeout (float): Per-parameter retry timeout in seconds. Default: ``0.5``.
             **max_retries (int): Per-parameter max retries on timeout. Default: ``3``.
-            **tolerance (float): Value verification tolerance passed to ``write_parameter()``. Default: ``1e-4``.
+            **tolerance (float|None): Value verification tolerance passed to ``write_parameter()``. ``None`` (default) uses exact matching for integers within ``[-2^24, 2^24]`` and ``1e-6`` for floats.
 
         Returns:
             dict[str, float]|None:
@@ -506,7 +594,9 @@ class _System(_Core):
         timeout_ack = kwargs.get('timeout_ack', 2.0)
         retry_timeout = float(kwargs.get('retry_timeout', 0.5))
         max_retries = int(kwargs.get('max_retries', 3))
-        tolerance = float(kwargs.get('tolerance', 1e-4))
+        tolerance = kwargs.get('tolerance', None)
+        if tolerance is not None:
+            tolerance = float(tolerance)
 
         param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
         pstate = self.master.param_state.get(param_key)
@@ -520,7 +610,7 @@ class _System(_Core):
 
             if skip_unchanged:
                 current_val = cached_params.get(name)
-                if current_val is not None and math.isclose(float(current_val), value, rel_tol=tolerance, abs_tol=tolerance):
+                if current_val is not None and _System._param_values_match(current_val, value, tolerance=tolerance):
                     applied[name] = float(current_val)
                     continue
 
@@ -557,17 +647,24 @@ class _System(_Core):
             **timeout_ack (float|None): Timeout in seconds while waiting for the confirming ``PARAM_VALUE``. ``0`` skips waiting after sending (returns ``True`` immediately). ``None`` means no overall timeout. Default: ``2.0``.
             **retry_timeout (float): Timeout in seconds before re-sending ``PARAM_SET`` if no ``PARAM_VALUE`` is received. Default: ``0.5``.
             **max_retries (int): Maximum consecutive retries on timeout. Default: ``3``.
-            **tolerance (float): Relative/absolute tolerance when verifying the confirmed parameter value. Default: ``1e-4``.
+            **tolerance (float|None): Relative/absolute tolerance when verifying the confirmed parameter value. ``None`` (default) requires exact equality for integers within the IEEE-754 float32 exact integer range ``[-16777216, 16777216]`` (e.g. bitmasks like ``LOG_BITMASK`` / ``ARMING_CHECK``) and uses ``1e-6`` for non-integer floats.
 
         Returns:
             bool: ``True`` if the parameter was set and confirmed (or sent when ``timeout_ack=0``), ``False`` otherwise.
+
+        Note:
+            Confirmation listens via a temporary ``PARAM_VALUE`` message hook scoped to ``target_system`` and
+            ``MAV_COMP_ID_AUTOPILOT1``, leaving the cached parameter table untouched if the write times out or
+            is sent with ``timeout_ack=0``.
         """
         # Note: some parameters require a reboot to take effect (check Mission Planner when changing them manually)
         self.logger.debug("Writing parameter %s = %s..", parameter, value)
         timeout_ack = kwargs.get('timeout_ack', 2.0)
         retry_timeout = float(kwargs.get('retry_timeout', 0.5))
         max_retries = int(kwargs.get('max_retries', 3))
-        tolerance = float(kwargs.get('tolerance', 1e-4))
+        tolerance = kwargs.get('tolerance', None)
+        if tolerance is not None:
+            tolerance = float(tolerance)
 
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to write parameter")
@@ -588,71 +685,94 @@ class _System(_Core):
         if target_system is None:
             target_system = self.master.target_system
 
-        param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
-        pstate = self.master.param_state.get(param_key)
-        if pstate is not None:
-            pstate.params.pop(parameter, None)
-
-        start_time = time.monotonic()
-        last_send_time = start_time
-        self.master.mav.param_set_send(
-            target_system, # target_system
-            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-            parameter.encode("ascii"), # param_id
-            float(value), # param_value
-            param_type # param_type
-        )
-
         if timeout_ack == 0:
+            self.master.mav.param_set_send(
+                target_system, # target_system
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+                parameter.encode("ascii"), # param_id
+                float(value), # param_value
+                param_type # param_type
+            )
             self.logger.info("Parameter request sent (no confirmation wait)")
             return True
 
-        retries = 0
-        while True:
-            if self.mission_ended:
-                self.logger.critical("Mission stopped: stop waiting for parameter %s confirmation", parameter)
-                return False
+        param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        confirmed = {"received": False, "value": math.nan}
 
-            pstate = self.master.param_state.get(param_key)
-            if pstate is not None and parameter in pstate.params:
-                confirmed_val = float(pstate.params[parameter])
-                if math.isclose(confirmed_val, float(value), rel_tol=tolerance, abs_tol=tolerance):
-                    self.logger.info("Parameter %s set to %s", parameter, confirmed_val)
-                    return True
-                self.logger.error(
-                    "Parameter %s write refused (expected %s, got %s)",
-                    parameter, value, confirmed_val
-                )
-                return False
+        def _param_set_hook(_mavfile, msg):
+            if (
+                msg.get_type() == "PARAM_VALUE"
+                and msg.get_srcSystem() == target_system
+                and msg.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+            ):
+                pcount = int(getattr(msg, "param_count", 0))
+                if pcount > 0:
+                    with self._link_lock:
+                        self._param_counts[param_key] = pcount
+                if _System._decode_param_id(msg.param_id) == parameter:
+                    confirmed["value"] = float(msg.param_value)
+                    confirmed["received"] = True
 
-            now = time.monotonic()
-            if timeout_ack is not None and now - start_time >= timeout_ack:
-                self.logger.critical("Setting parameter %s timed out", parameter)
-                return False
+        self.master.message_hooks = [*self.master.message_hooks, _param_set_hook]
+        try:
+            start_time = time.monotonic()
+            last_send_time = start_time
+            self.master.mav.param_set_send(
+                target_system, # target_system
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+                parameter.encode("ascii"), # param_id
+                float(value), # param_value
+                param_type # param_type
+            )
 
-            if now - last_send_time >= retry_timeout:
-                retries += 1
-                if retries > max_retries:
-                    self.logger.critical(
-                        "Setting parameter %s failed: max retries (%s) exceeded",
-                        parameter, max_retries
+            retries = 0
+            while True:
+                if self.mission_ended:
+                    self.logger.critical("Mission stopped: stop waiting for parameter %s confirmation", parameter)
+                    return False
+
+                if confirmed["received"]:
+                    confirmed_val = confirmed["value"]
+                    if _System._param_values_match(confirmed_val, value, tolerance=tolerance):
+                        self.logger.info("Parameter %s set to %s", parameter, confirmed_val)
+                        return True
+                    self.logger.error(
+                        "Parameter %s write refused (expected %s, got %s)",
+                        parameter, value, confirmed_val
                     )
                     return False
 
-                self.logger.warning(
-                    "No PARAM_VALUE confirmation for %s: retrying PARAM_SET (attempt %s/%s)..",
-                    parameter, retries, max_retries
-                )
-                last_send_time = time.monotonic()
-                self.master.mav.param_set_send(
-                    target_system,
-                    mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
-                    parameter.encode("ascii"),
-                    float(value),
-                    param_type
-                )
+                now = time.monotonic()
+                if timeout_ack is not None and now - start_time >= timeout_ack:
+                    self.logger.critical("Setting parameter %s timed out", parameter)
+                    return False
 
-            time.sleep(0.02)
+                if now - last_send_time >= retry_timeout:
+                    retries += 1
+                    if retries > max_retries:
+                        self.logger.critical(
+                            "Setting parameter %s failed: max retries (%s) exceeded",
+                            parameter, max_retries
+                        )
+                        return False
+
+                    self.logger.warning(
+                        "No PARAM_VALUE confirmation for %s: retrying PARAM_SET (attempt %s/%s)..",
+                        parameter, retries, max_retries
+                    )
+                    last_send_time = time.monotonic()
+                    self.master.mav.param_set_send(
+                        target_system,
+                        mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                        parameter.encode("ascii"),
+                        float(value),
+                        param_type
+                    )
+
+                time.sleep(0.02)
+        finally:
+            if self.master is not None:
+                self.master.message_hooks = [h for h in self.master.message_hooks if h is not _param_set_hook]
 
     def send_timesync(self) -> bool:
         """Broadcasts a ``TIMESYNC`` message to measure one-way connection latencies.
