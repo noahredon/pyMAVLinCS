@@ -2291,6 +2291,50 @@ def test_set_home_offline():
         mav.close()
 
 
+def test_ekf_origin_and_landing_target_validation_offline(caplog):
+    """Tests set_ekf_origin() validation/allow_actions and send_landing_target() finite/zero-distance/frame guards."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+        hb = mav.master.mav.parse_char(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 4, 4
+        ).pack(ap))
+        mav.master.post_message(hb)
+
+        sent = []
+        mav.set_additional_send_callback(lambda m: sent.append(m))
+
+        # set_ekf_origin(): reject non-finite, out-of-range, allow_actions=False; accept valid
+        assert mav.set_ekf_origin(math.nan, 2.35, 100.0) is False
+        assert mav.set_ekf_origin(95.0, 2.35, 100.0) is False
+        assert mav.set_ekf_origin(48.85, 185.0, 100.0) is False
+        mav.allow_actions = False
+        assert mav.set_ekf_origin(48.85, 2.35, 100.0) is False
+        mav.allow_actions = True
+        assert mav.set_ekf_origin(48.85, 2.35, 100.5) is True
+        origins = [m for m in sent if m.get_type() == "SET_GPS_GLOBAL_ORIGIN"]
+        assert len(origins) == 1
+        assert (origins[0].latitude, origins[0].longitude, origins[0].altitude) == (488500000, 23500000, 100500)
+
+        # send_landing_target(): reject NaN, skip (0,0,0) on ArduPilot with warning, support LOCAL_FRD
+        sent.clear()
+        mav.send_landing_target(math.nan, 0.0, 1.0)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            mav.send_landing_target(0.0, 0.0, 0.0)
+        assert "zero distance" in caplog.text
+        assert not [m for m in sent if m.get_type() == "LANDING_TARGET"]
+
+        mav.send_landing_target(0.3, -0.4, 1.2, frame=mavutil.mavlink.MAV_FRAME_LOCAL_FRD)
+        targets = [m for m in sent if m.get_type() == "LANDING_TARGET"]
+        assert len(targets) == 1
+        assert targets[0].frame == mavutil.mavlink.MAV_FRAME_LOCAL_FRD
+        assert math.isclose(targets[0].distance, 1.3, rel_tol=1e-5)
+    finally:
+        mav.close()
+
+
 def test_request_home_race_and_sysid_parsing_offline():
     """Tests request_home_position() when HOME_POSITION arrives >10ms before COMMAND_ACK, and sysid_to_request_home tuple/bool handling."""
     mav = MAVLinCS(

@@ -757,27 +757,42 @@ class _FlightControl(_System):
 
         Returns:
             bool: ``True`` if the message was sent, ``False`` otherwise.
+
+        Note:
+            - Requires finite coordinates within ``[-90, 90]`` deg latitude and ``[-180, 180]`` deg longitude.
+            - On **ArduPilot**, ``SET_GPS_GLOBAL_ORIGIN`` is accepted once per boot (before the EKF locks its
+              origin from GPS).
         """
         self.logger.debug('Setting EKF origin..')
         if self.mission_ended:
             self.logger.critical("Mission stopped: Impossible to set EKF origin")
             return False
+        if not self.allow_actions:
+            self.logger.error("Actions not allowed: Impossible to set EKF origin")
+            return False
         if self.master is None:
             self.logger.error("Master object is not defined!")
+            return False
+        for label, val in (("latitude", latitude), ("longitude", longitude), ("altitude", altitude)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                self.logger.error("Invalid %s for set_ekf_origin(): %s", label, val)
+                return False
+        if not (-90.0 <= latitude <= 90.0) or not (-180.0 <= longitude <= 180.0):
+            self.logger.error("Out-of-range EKF origin coordinates: lat=%s, lon=%s", latitude, longitude)
             return False
 
         if target_system is None:
             target_system = self.master.target_system
 
-        latitude = int(latitude * 1e7)
-        longitude = int(longitude * 1e7)
-        altitude = int(altitude * 1e3)
+        lat_int = int(round(latitude * 1e7))
+        lon_int = int(round(longitude * 1e7))
+        alt_mm = int(round(altitude * 1e3))
 
         self.master.mav.set_gps_global_origin_send(
             target_system, # target_system
-            latitude, # latitude
-            longitude, # longitude
-            altitude, # altitude
+            lat_int, # latitude
+            lon_int, # longitude
+            alt_mm, # altitude
             self.time_usec # time_usec
         )
 
@@ -2894,13 +2909,23 @@ class _FlightControl(_System):
             )
             time.sleep(0.1) # 10 Hz
 
-    def send_landing_target(self, x: float, y: float, z: float):
-        """Sends a precision landing target observation via ``LANDING_TARGET`` in the vehicle's ``BODY`` frame.
+    def send_landing_target(self,
+            x: float,
+            y: float,
+            z: float,
+            frame: int = mavutil.mavlink.MAV_FRAME_BODY_FRD
+        ):
+        """Sends a precision landing target observation via ``LANDING_TARGET``.
 
         Args:
-            x (float): Front (``+``) / Back (``-``) offset in meters.
-            y (float): Right (``+``) / Left (``-``) offset in meters.
-            z (float): Down (``+``) / Up (``-``) offset in meters.
+            x (float): Front (``+``) / Back (``-``) offset in meters (in ``frame``).
+            y (float): Right (``+``) / Left (``-``) offset in meters (in ``frame``).
+            z (float): Down (``+``) / Up (``-``) offset in meters (in ``frame``).
+            frame (int): ``MAV_FRAME`` coordinate frame. Default: ``MAV_FRAME_BODY_FRD`` (ArduPilot accepts ``MAV_FRAME_BODY_FRD`` and ``MAV_FRAME_LOCAL_FRD``).
+
+        Note:
+            - On **ArduPilot**, passing ``(0, 0, 0)`` logs a warning and skips sending
+              because ArduPilot silently drops zero-distance observations.
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send a landing target")
@@ -2911,16 +2936,31 @@ class _FlightControl(_System):
         if self.master is None:
             self.logger.error("Master object is not defined!")
             return
+        for label, val in (("x", x), ("y", y), ("z", z)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                self.logger.error("Invalid %s for send_landing_target(): %s", label, val)
+                return
 
         self.logger.debug("Sending landing target..")
-        if self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
+        is_ardupilot = (self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        if is_ardupilot:
+            if frame not in (mavutil.mavlink.MAV_FRAME_BODY_FRD, mavutil.mavlink.MAV_FRAME_LOCAL_FRD):
+                self.logger.warning(
+                    "ArduPilot AC_PrecLand only supports MAV_FRAME_BODY_FRD and MAV_FRAME_LOCAL_FRD (got frame=%s)",
+                    frame,
+                )
             distance_m = math.sqrt(x**2 + y**2 + z**2)
+            if distance_m <= 0.0:
+                self.logger.warning(
+                    "Skipping LANDING_TARGET with zero distance (0, 0, 0): ArduPilot AC_PrecLand requires distance > 0"
+                )
+                return
         else:
-            distance_m = 0
+            distance_m = 0.0
         self.master.mav.landing_target_send(
             self.time_usec, # time_usec
             0, # target_num
-            mavutil.mavlink.MAV_FRAME_BODY_FRD, # frame
+            frame, # frame
             0,0, # angle_x, angle_y (ignored)
             distance_m, # distance
             0,0, # size_x, size_y (ignored)
