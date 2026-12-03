@@ -23,12 +23,19 @@ class _FlightControl(_System):
 
         Args:
             servo_channel (int): Servo channel number.
-            pwm (int): PWM value in microseconds (typically ``1000``-``2000``, e.g., ``1000`` = closed, ``2000`` = open).
+            pwm (int): PWM value in microseconds: ``0`` to disable the PWM signal, or a value in ``[500, 2500]``. Standard RC servos typically operate in ``1000``-``2000`` us (``1500`` us neutral), while extended-range servos (e.g., 180 deg / payload releases) may use ``500``-``2500`` us.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. Default: ``2``.
 
         Returns:
             bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
+
+        Note:
+            - Standard RC servos default to ``1000``-``2000`` us (ArduPilot defaults: ``SERVOn_MIN=1100``,
+              ``SERVOn_TRIM=1500``, ``SERVOn_MAX=1900``); ``500``-``2500`` us is accepted for extended-range
+              actuators and ``0`` turns off the PWM output.
+            - On **ArduPilot**, ``MAV_CMD_DO_SET_SERVO`` only controls channels whose ``SERVOn_FUNCTION`` is
+              ``0`` (Disabled), ``1`` (RCPassThru), or another compatible auxiliary function.
         """
         self.logger.debug("Setting servo..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -38,8 +45,8 @@ class _FlightControl(_System):
         if not self.allow_actions:
             self.logger.warning("Actions not allowed: Impossible to set servo")
             return False
-        if pwm < 1000 or pwm > 2000:
-            self.logger.critical("PWM: %s must be between 1000 and 2000", pwm)
+        if isinstance(pwm, bool) or not isinstance(pwm, (int, float)) or not math.isfinite(pwm) or (pwm != 0 and (pwm < 500 or pwm > 2500)):
+            self.logger.critical("PWM: %s must be 0 or between 500 and 2500", pwm)
             return False
         if self.master is None:
             self.logger.error("Master object is not defined!")

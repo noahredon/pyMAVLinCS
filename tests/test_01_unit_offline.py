@@ -3950,6 +3950,14 @@ def test_command_target_component_ack_and_confirmation_offline():
 
         assert mav.reboot(timeout_ack=1.0) is True
         assert sent[-1][:3] == (mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0)
+
+        # set_servo() accepts 0 (disable) and [500, 2500]; rejects out-of-range/non-finite
+        for valid_pwm in (0, 500, 1500, 2500):
+            assert mav.set_servo(servo_channel=9, pwm=valid_pwm, timeout_ack=1.0) is True
+            assert sent[-1][0] == mavutil.mavlink.MAV_CMD_DO_SET_SERVO
+            assert sent[-1][3] == valid_pwm
+        for invalid_pwm in (-1, 499, 2501, math.nan):
+            assert mav.set_servo(servo_channel=9, pwm=invalid_pwm, timeout_ack=1.0) is False
     finally:
         mav.close()
 
@@ -4009,9 +4017,10 @@ def test_rover_and_boat_commands_offline():
 
 
 def test_safety_guards_and_invalid_inputs(drone):
-    # PWM out of bounds [1000, 2000]
-    assert drone.set_servo(servo_channel=9, pwm=950) is False
-    assert drone.set_servo(servo_channel=9, pwm=2050) is False
+    # PWM out of bounds (must be 0 or in [500, 2500])
+    assert drone.set_servo(servo_channel=9, pwm=-1) is False
+    assert drone.set_servo(servo_channel=9, pwm=499) is False
+    assert drone.set_servo(servo_channel=9, pwm=2501) is False
 
     # NaN coordinates in set_gimbal_target and invalid inputs in change_speed
     assert drone.set_gimbal_target(math.nan, 2.0, 10.0) is False
