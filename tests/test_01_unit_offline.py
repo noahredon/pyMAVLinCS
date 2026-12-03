@@ -1372,7 +1372,7 @@ def test_return_to_launch_vehicle_types_offline():
             True,
             mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
             0.0,
-            "GUIDED",
+            "RTL",
         ),
         (
             mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
@@ -1399,7 +1399,7 @@ def test_return_to_launch_vehicle_types_offline():
             False,  # Explicit standard RTL
             mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
             0.0,
-            "GUIDED",
+            "RTL",
         ),
         (
             mavutil.mavlink.MAV_AUTOPILOT_PX4,
@@ -1452,6 +1452,14 @@ def test_return_to_launch_vehicle_types_offline():
                         int(m.param2),
                         mavutil.mavlink.MAV_STATE_ACTIVE,
                     ))
+                elif m.command == mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH and autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA and mav_type != mavutil.mavlink.MAV_TYPE_QUADROTOR:
+                    inject(ap_mav.heartbeat_encode(
+                        mav_type,
+                        autopilot,
+                        mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                        11,  # Plane RTL
+                        mavutil.mavlink.MAV_STATE_ACTIVE,
+                    ))
 
             mav.set_additional_send_callback(on_gcs_send)
             assert mav.return_to_launch(use_qrtl=use_qrtl, timeout_ack=1.0, timeout_set_mode=1.0) is True
@@ -1460,6 +1468,38 @@ def test_return_to_launch_vehicle_types_offline():
                 assert mav.mode() == exp_mode
         finally:
             mav.close()
+
+
+def test_arduplane_unconditional_ack_mode_check_offline():
+    """Tests that start_mission(), loiter_here(), and return_to_launch() return False on ArduPlane if ACK=ACCEPTED but mode does not change."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
+
+        def push(msg):
+            decoded = mav.master.mav.parse_char(msg.pack(ap))
+            mav.master.post_message(decoded)
+            mav.mavthread.push_msg(decoded)
+
+        # Armed ArduPlane stuck in GUIDED (mode 15) even when commands return MAV_RESULT_ACCEPTED
+        push(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+            15, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ))
+        mav.set_additional_send_callback(lambda m: (
+            push(ap.command_ack_encode(
+                m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                mav.master.source_system, mav.master.source_component,
+            )) if m.get_type() == "COMMAND_LONG" else None
+        ))
+
+        assert mav.start_mission(timeout=0.15) is False
+        assert mav.loiter_here(timeout_ack=0.5, timeout_set_mode=0.15) is False
+        assert mav.return_to_launch(timeout_ack=0.5, timeout_set_mode=0.15) is False
+    finally:
+        mav.close()
 
 
 def test_download_mission_offline_handshake_and_retries():
@@ -1874,6 +1914,14 @@ def test_loiter_altitude_and_heading_commands_offline():
             mtype = m.get_type()
             if mtype == "COMMAND_LONG":
                 recorded.append(("LONG", m.command, m.param1, m.param2, m.param3, m.param4))
+                if m.command == mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM:
+                    inject(ap_mav.heartbeat_encode(
+                        mavutil.mavlink.MAV_TYPE_FIXED_WING,
+                        mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                        mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                        12,  # Plane LOITER
+                        mavutil.mavlink.MAV_STATE_ACTIVE,
+                    ))
                 inject(ap_mav.command_ack_encode(
                     m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
                     mav.master.source_system, mav.master.source_component,
@@ -1888,8 +1936,9 @@ def test_loiter_altitude_and_heading_commands_offline():
         mav.set_additional_send_callback(on_send)
 
         # 2. loiter_here(): default -> NAV_LOITER_UNLIM; custom radius/ccw/alt -> DO_REPOSITION at current GPS
-        assert mav.loiter_here(timeout_ack=1.0) is True
+        assert mav.loiter_here(timeout_ack=1.0, timeout_set_mode=1.0) is True
         assert recorded[-1][0:2] == ("LONG", mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM)
+        assert mav.mode() == "LOITER"
 
         assert mav.loiter_here(radius=75.0, ccw=True, altitude=65.0, timeout_ack=1.0) is True
         assert recorded[-1][0:2] == ("INT", mavutil.mavlink.MAV_CMD_DO_REPOSITION)

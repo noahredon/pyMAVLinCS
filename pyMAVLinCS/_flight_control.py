@@ -1468,17 +1468,22 @@ class _FlightControl(_System):
             frame (int): ``MAV_FRAME`` coordinate frame used when delegating to ``do_reposition()``. Default: ``MAV_FRAME_GLOBAL_RELATIVE_ALT_INT``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
+            **timeout_set_mode (float|None): Mode change verification timeout in seconds on ArduPlane (``0`` skips verification). Default: ``4``.
 
         Returns:
             bool: True if the loiter command was accepted by the flight controller, False otherwise.
 
         Note:
             - On **ArduPlane**, specifying ``ccw=True`` with ``radius=0.0`` will not change orbit direction.
+            - On **ArduPlane**, ``MAV_CMD_NAV_LOITER_UNLIM`` unconditionally returns ``MAV_RESULT_ACCEPTED`` even if
+              ``plane.set_mode(LOITER)`` fails; default ``loiter_here()`` therefore confirms ``LOITER`` mode via
+              ``wait_mode_changed()`` (when ``timeout_set_mode != 0``).
             - On **ArduPilot Rover / Boat**, default ``loiter_here()`` switches to ``HOLD`` mode (Rover does not
               implement ``MAV_CMD_NAV_LOITER_UNLIM``).
         """
         self.logger.info("Commanding loiter at current position (radius=%s, ccw=%s, alt=%s)..", radius, ccw, altitude)
         timeout_ack = kwargs.get('timeout_ack', 2)
+        timeout_set_mode = kwargs.get('timeout_set_mode', 4)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to loiter")
             return False
@@ -1523,6 +1528,10 @@ class _FlightControl(_System):
                 timeout=timeout_ack
             )
             if accepted:
+                if is_ardupilot and any(self._is_vtol_and_fixed_wing(target_system)) and timeout_set_mode != 0:
+                    if not self.wait_mode_changed(mode="LOITER", source_system=target_system, timeout=timeout_set_mode):
+                        self.logger.error("NAV_LOITER_UNLIM ACK accepted on ArduPlane, but vehicle did not enter LOITER mode")
+                        return False
                 self.logger.info("Loiter command accepted")
             elif accepted is None:
                 if self.mission_ended:
@@ -2617,6 +2626,9 @@ class _FlightControl(_System):
         Note:
             - On ArduPlane QuadPlane, standard RTL (``use_qrtl=False``) circles indefinitely above HOME unless
               ``Q_RTL_MODE`` is configured otherwise, whereas ``QRTL`` (``use_qrtl=True``) returns and lands vertically.
+            - On **ArduPlane** (Fixed-Wing / QuadPlane), ``MAV_CMD_NAV_RETURN_TO_LAUNCH`` unconditionally returns
+              ``MAV_RESULT_ACCEPTED`` even if ``plane.set_mode(RTL)`` fails; ``return_to_launch()`` therefore
+              confirms ``RTL`` mode via ``wait_mode_changed()`` (when ``timeout_set_mode != 0``).
         """
         self.logger.debug("RTL..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -2635,7 +2647,7 @@ class _FlightControl(_System):
             target_system = self.master.target_system
 
         is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
-        is_vtol, _ = self._is_vtol_and_fixed_wing(target_system)
+        is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system)
 
         if is_ardupilot and is_vtol and use_qrtl:
             self.logger.info("Switching VTOL/QuadPlane to QRTL mode..")
@@ -2664,6 +2676,10 @@ class _FlightControl(_System):
             timeout=timeout_ack
         )
         if accepted:
+            if is_ardupilot and (is_vtol or is_fixed_wing) and timeout_set_mode != 0:
+                if not self.wait_mode_changed(mode="RTL", source_system=target_system, timeout=timeout_set_mode):
+                    self.logger.error("RTL ACK accepted on ArduPlane, but vehicle did not enter RTL mode")
+                    return False
             self.logger.info("RTL started")
         elif accepted is None: # Mission end or timeout
             if self.mission_ended:

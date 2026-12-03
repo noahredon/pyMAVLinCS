@@ -1249,6 +1249,11 @@ class _Missions(_FlightControl):
 
         Returns:
             bool: ``True`` if the mission started successfully, ``False`` otherwise.
+
+        Note:
+            On **ArduPlane** (Fixed-Wing / QuadPlane), ``MAV_CMD_MISSION_START`` unconditionally returns
+            ``MAV_RESULT_ACCEPTED`` even if ``plane.set_mode(AUTO)`` fails internally; ``start_mission()``
+            therefore confirms the ``AUTO`` mode transition via ``wait_mode_changed()`` (when ``timeout != 0``).
         """
         self.logger.info("Starting mission..")
         if first_wp_tkoff is not None:
@@ -1296,6 +1301,10 @@ class _Missions(_FlightControl):
             timeout=timeout
         )
         if ack:
+            if any(self._is_vtol_and_fixed_wing(target_system)) and timeout != 0:
+                if not self.wait_mode_changed(mode="AUTO", source_system=target_system, timeout=timeout):
+                    self.logger.error("Mission start ACK accepted on ArduPlane, but vehicle did not enter AUTO mode")
+                    return False
             self.logger.info("Mission started")
         elif ack is None: # Mission end or timeout
             if self.mission_ended:
