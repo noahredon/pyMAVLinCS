@@ -3924,7 +3924,7 @@ def test_command_target_component_ack_and_confirmation_offline():
 
         def on_send(m):
             if m.get_type() == "COMMAND_LONG":
-                sent.append((m.command, m.target_component, m.confirmation))
+                sent.append((m.command, m.target_component, m.confirmation, m.param2))
                 # Peripheral replies UNSUPPORTED first, then autopilot replies ACCEPTED
                 push(gimbal, gimbal.command_ack_encode(
                     m.command, mavutil.mavlink.MAV_RESULT_UNSUPPORTED, 0, 0,
@@ -3938,10 +3938,18 @@ def test_command_target_component_ack_and_confirmation_offline():
         mav.set_additional_send_callback(on_send)
 
         assert mav.set_msg_rate("ATTITUDE", 10, timeout_ack=1.0) is True
-        assert sent[-1] == (mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0)
+        assert sent[-1] == (mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0, 100000)
+
+        # rate=0 resets to default interval (0); rate=-1 disables stream (-1); other negative/non-finite rejected
+        assert mav.set_msg_rate("ATTITUDE", 0, timeout_ack=1.0) is True
+        assert sent[-1][3] == 0
+        assert mav.set_msg_rate("ATTITUDE", -1, timeout_ack=1.0) is True
+        assert sent[-1][3] == -1
+        assert mav.set_msg_rate("ATTITUDE", -2, timeout_ack=1.0) is False
+        assert mav.set_msg_rate("ATTITUDE", math.nan, timeout_ack=1.0) is False
 
         assert mav.reboot(timeout_ack=1.0) is True
-        assert sent[-1] == (mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0)
+        assert sent[-1][:3] == (mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, 0)
     finally:
         mav.close()
 
@@ -4017,9 +4025,9 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.wait_mode_changed("UNKNOWN_MODE_XYZ", timeout=1) is False
     assert drone.wait_mode_changed((1, 2), timeout=1) is False
 
-    # Negative or zero message frequency, or invalid message type
-    assert drone.set_msg_rate("ATTITUDE", rate=0) is False
+    # Invalid message frequency (negative other than -1, or non-finite), or invalid message type
     assert drone.set_msg_rate("ATTITUDE", rate=-5) is False
+    assert drone.set_msg_rate("ATTITUDE", rate=math.nan) is False
     assert drone.set_msg_rate("UNKNOWN_MAV_MSG_XYZ", rate=2) is False
 
     # Zero-timeout early returns on all wait_* methods

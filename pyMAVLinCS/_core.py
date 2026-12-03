@@ -592,7 +592,7 @@ class _Core:
 
         Args:
             msg_type (str|int): MAVLink message type name (e.g., ``"GLOBAL_POSITION_INT"``) or numeric message ID.
-            rate (float): Desired transmission frequency in Hz.
+            rate (float): Desired transmission frequency in Hz (``> 0``), ``0`` to reset the message to its firmware default rate, or ``-1`` to disable streaming.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **target_component (int): Target MAVLink component ID. Default: ``MAV_COMP_ID_AUTOPILOT1``.
             **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
@@ -601,8 +601,10 @@ class _Core:
             bool: ``True`` if the request was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            Defaults to targeting ``MAV_COMP_ID_AUTOPILOT1`` so peripheral components sharing the same ``sysid``
-            (gimbals, cameras, companions) do not emit conflicting ``MAV_RESULT_UNSUPPORTED`` ACKs.
+            - Defaults to targeting ``MAV_COMP_ID_AUTOPILOT1`` so peripheral components sharing the same ``sysid``
+              (gimbals, cameras, companions) do not emit conflicting ``MAV_RESULT_UNSUPPORTED`` ACKs.
+            - Per the ``MAV_CMD_SET_MESSAGE_INTERVAL`` specification (ArduPilot and PX4), ``rate=0`` sends
+              ``interval=0`` (reset to default rate) and ``rate=-1`` sends ``interval=-1`` (disable stream).
         """
         self.logger.debug("Setting Msg Rate..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -610,8 +612,8 @@ class _Core:
         if self.mission_ended:
             self.logger.critical("Mission stopped: Impossible to set msg rate")
             return False
-        if rate <= 0:
-            self.logger.critical("Rate: %s must be greater than 0", rate)
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or (rate < 0 and rate != -1):
+            self.logger.critical("Rate: %s must be > 0, 0 (default rate), or -1 (disable stream)", rate)
             return False
         if self.master is None:
             self.logger.error("Master object is not defined!")
@@ -629,13 +631,20 @@ class _Core:
         else:
             msg_id = msg_type
 
+        if rate == 0:
+            interval_us = 0
+        elif rate == -1:
+            interval_us = -1
+        else:
+            interval_us = int(10**6 / rate)
+
         self.master.mav.command_long_send(
             target_system, # target_system
             target_component, # target_component
             mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, # command
             0, # confirmation
             msg_id, # param1 (Message ID)
-            int(10**6/rate), # param2 (Interval)
+            interval_us, # param2 (Interval in us; 0=default, -1=disable)
             0,0,0,0,0 # param3-7 (unused)
         )
         ack_comp = None if target_component == mavutil.mavlink.MAV_COMP_ID_ALL else target_component
