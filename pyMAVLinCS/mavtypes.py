@@ -192,7 +192,7 @@ class RcChannels(NamedTuple):
     chancount: int | float
     """Total number of active RC channels received."""
     channels: tuple[int, ...]
-    """Active RC channel PWM values in microseconds (``chan1_raw``..``chanN_raw``)."""
+    """Active RC channel PWM values in microseconds (``chan1_raw`` to ``chanN_raw``)."""
     rssi: int | float
     """RC receive signal strength indicator (``0``-``254``)."""
 
@@ -275,7 +275,7 @@ class GeographicPoint(NamedTuple):
 class MissionItem(NamedTuple):
     """Single MAVLink mission, geofence, or rally item."""
     command: int
-    """``MAV_CMD`` | Waypoint action (e.g., ``mavutil.mavlink.MAV_CMD_NAV_WAYPOINT``)."""
+    """``MAV_CMD``: Waypoint action (e.g., ``mavutil.mavlink.MAV_CMD_NAV_WAYPOINT``)."""
     x: float = 0.0
     """Latitude in degrees (global frame) or X position in meters (local frame)."""
     y: float = 0.0
@@ -283,7 +283,7 @@ class MissionItem(NamedTuple):
     z: float = 0.0
     """Altitude in meters (relative or absolute, depending on ``frame``)."""
     frame: int = 3
-    """``MAV_FRAME`` | Coordinate system of the waypoint (default is ``3`` = ``MAV_FRAME_GLOBAL_RELATIVE_ALT``)."""
+    """``MAV_FRAME``: Coordinate system of the waypoint (default is ``3`` = ``MAV_FRAME_GLOBAL_RELATIVE_ALT``)."""
     param1: float = 0.0
     """Command-specific ``param1``."""
     param2: float = 0.0

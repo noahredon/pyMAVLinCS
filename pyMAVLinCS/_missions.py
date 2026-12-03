@@ -84,8 +84,8 @@ class _Missions(_FlightControl):
 
         Args:
             waypoint_index (int): Sequence index starting at ``0`` with no gaps (``0, 1, 2, ...``).
-            frame (int): ``MAV_FRAME`` | Coordinate system of the item.
-            command (int): ``MAV_CMD`` | Action to execute.
+            frame (int): ``MAV_FRAME``: Coordinate system of the item.
+            command (int): ``MAV_CMD``: Action to execute.
             param1 (float): Command-specific ``param1``.
             param2 (float): Command-specific ``param2``.
             param3 (float): Command-specific ``param3``.
@@ -1108,16 +1108,16 @@ class _Missions(_FlightControl):
 
         Args:
             filepath (str|os.PathLike): Path to the ``.waypoints`` / ``.txt`` (WPL 110) or ``.plan`` (QGroundControl JSON) file.
-            clear_existing (bool): Whether to clear existing items on the flight controller before uploading. Default: True.
-            upload_geofence (bool): Whether to upload geofence items contained in the file. Default: True.
-            upload_rally_points (bool): Whether to upload rally points contained in the file. Default: True.
+            clear_existing (bool): Whether to clear existing items on the flight controller before uploading. Default: ``True``.
+            upload_geofence (bool): Whether to upload geofence items contained in the file. Default: ``True``.
+            upload_rally_points (bool): Whether to upload rally points contained in the file. Default: ``True``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout (float|None): Overall timeout in seconds per upload handshake. Default: 15.0.
-            **retry_timeout (float): Retry timeout in seconds. Default: 1.5.
-            **max_retries (int): Maximum consecutive retries per step. Default: 5.
+            **timeout (float|None): Overall timeout in seconds per upload handshake. Default: ``15.0``.
+            **retry_timeout (float): Retry timeout in seconds. Default: ``1.5``.
+            **max_retries (int): Maximum consecutive retries per step. Default: ``5``.
 
         Returns:
-            bool: True if all items from the file were uploaded and accepted, False otherwise.
+            bool: ``True`` if all items from the file were uploaded and accepted, ``False`` otherwise.
 
         Note:
             - Tested with ArduPilot SITL and offline unit tests; real-world testing with files freshly exported from
@@ -1187,17 +1187,17 @@ class _Missions(_FlightControl):
         Supports both Mission Planner (``.waypoints`` / QGC WPL 110) and QGroundControl (``.plan`` JSON) formats.
 
         Args:
-            filepath (str|os.PathLike): Destination file path. Format is inferred from extension if ``file_format`` is None.
-            file_format (str|None): Explicit format (``waypoints`` or ``plan``). Default: None (infer from extension).
-            include_geofence (bool): When saving as ``.plan``, also download and include geofence items. Default: True.
-            include_rally_points (bool): When saving as ``.plan``, also download and include rally points. Default: True.
+            filepath (str|os.PathLike): Destination file path. Format is inferred from extension if ``file_format`` is ``None``.
+            file_format (str|None): Explicit format (``waypoints`` or ``plan``). Default: ``None`` (infer from extension).
+            include_geofence (bool): When saving as ``.plan``, also download and include geofence items. Default: ``True``.
+            include_rally_points (bool): When saving as ``.plan``, also download and include rally points. Default: ``True``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **timeout (float|None): Overall timeout in seconds per download handshake. Default: 15.0.
-            **retry_timeout (float): Retry timeout in seconds. Default: 1.5.
-            **max_retries (int): Maximum consecutive retries per step. Default: 5.
+            **timeout (float|None): Overall timeout in seconds per download handshake. Default: ``15.0``.
+            **retry_timeout (float): Retry timeout in seconds. Default: ``1.5``.
+            **max_retries (int): Maximum consecutive retries per step. Default: ``5``.
 
         Returns:
-            bool: True if the download and file export succeeded, False otherwise.
+            bool: ``True`` if the download and file export succeeded, ``False`` otherwise.
 
         Note:
             - Tested with ArduPilot SITL and offline unit tests; opening exported ``.plan`` / ``.waypoints`` files

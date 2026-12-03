@@ -588,7 +588,7 @@ class _FlightControl(_System):
         """Sets the vehicle's HOME position using ``MAV_CMD_DO_SET_HOME``.
 
         Args:
-            latitude (float): HOME latitude in degree.
+            latitude (float): HOME latitude in degrees.
             longitude (float): HOME longitude in degrees.
             altitude (float): HOME altitude (MSL) in meters.
             roll (float|None): Surface roll in degrees (``[-180, +180]``). ``None`` sends ``NaN``.
@@ -1367,7 +1367,7 @@ class _FlightControl(_System):
 
                 - On ArduCopter: must be strictly positive (``> 0``).
                 - On ArduPlane (``SPEED_TYPE_AIRSPEED``): must be within ``[AIRSPEED_MIN, AIRSPEED_MAX]``, or ``-2.0`` (``> 0`` when ``rate`` is set).
-            speed_type (int): ``SPEED_TYPE`` | Type of speed controlled by ``speed``:
+            speed_type (int): ``SPEED_TYPE`` — Type of speed controlled by ``speed``:
 
                 - ``SPEED_TYPE_AIRSPEED``: Airspeed (treated as groundspeed on ArduCopter for GCS compatibility).
                 - ``SPEED_TYPE_GROUNDSPEED``: Groundspeed (horizontal NE speed on ArduCopter, min groundspeed on ArduPlane).
@@ -1962,7 +1962,7 @@ class _FlightControl(_System):
             latitude (float|None): Target latitude in degrees. Set to ``None``, ``0``, or ``NaN`` to hold the current latitude.
             longitude (float|None): Target longitude in degrees. Set to ``None``, ``0``, or ``NaN`` to hold the current longitude.
             altitude (float|None): Target altitude in meters (interpreted according to ``frame``). Set to ``None``, ``0`` (relative frame), or ``NaN`` to hold the current altitude.
-            frame (int): ``MAV_FRAME`` | Coordinate and altitude reference frame:
+            frame (int): ``MAV_FRAME`` — Coordinate and altitude reference frame:
 
                 - ``MAV_FRAME_GLOBAL``: Altitude (MSL).
                 - ``MAV_FRAME_GLOBAL_RELATIVE_ALT``: Altitude relative to the HOME position.
@@ -2191,13 +2191,13 @@ class _FlightControl(_System):
 
         Args:
             altitude (float): Target takeoff altitude relative to HOME (m). Must be strictly positive.
-            pitch (float): Minimum takeoff pitch angle (deg). Ignored on VTOL vertical takeoff, and only written to ``TKOFF_LVL_PITCH`` on Fixed-Wing if ``update_tkoff_params=True`` and ``pitch > 0``. Default: 0.
+            pitch (float): Minimum takeoff pitch angle (deg). Ignored on VTOL vertical takeoff, and only written to ``TKOFF_LVL_PITCH`` on Fixed-Wing if ``update_tkoff_params=True`` and ``pitch > 0``. Default: ``0``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **precision (float): Required altitude precision in meters to consider the takeoff successful. Default: 1.
-            **timeout_ack (float|None): Timeout while waiting for command/parameter ACKs. 0 means no waiting (returns False). None means no timeout. Default: 2.
-            **timeout_set_mode (float|None): Timeout while waiting for the mode change. Default: 4.
-            **timeout_takeoff (float|None): Timeout while waiting for the takeoff to complete. 0 means no waiting (returns the ack/mode result as bool). None means no timeout. Default: None.
-            **update_tkoff_params (bool): Fixed-Wing (ArduPlane) only. If True, overwrites ``TKOFF_ALT`` (and ``TKOFF_LVL_PITCH`` when ``pitch > 0``) on the autopilot before entering ``TAKEOFF`` mode. Default: False (does not modify autopilot parameters).
+            **precision (float): Required altitude precision in meters to consider the takeoff successful. Default: ``1``.
+            **timeout_ack (float|None): Timeout while waiting for command/parameter ACKs. ``0`` means no waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
+            **timeout_set_mode (float|None): Timeout while waiting for the mode change. Default: ``4``.
+            **timeout_takeoff (float|None): Timeout while waiting for the takeoff to complete. ``0`` means no waiting (returns the ack/mode result as ``bool``). ``None`` means no timeout. Default: ``None``.
+            **update_tkoff_params (bool): Fixed-Wing (ArduPlane) only. If ``True``, overwrites ``TKOFF_ALT`` (and ``TKOFF_LVL_PITCH`` when ``pitch > 0``) on the autopilot before entering ``TAKEOFF`` mode. Default: ``False`` (does not modify autopilot parameters).
 
         Returns:
             bool: Takeoff result.
@@ -2720,9 +2720,9 @@ class _FlightControl(_System):
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            use_qrtl (bool): On ArduPlane VTOL / QuadPlane, use ``QRTL`` mode instead of ``MAV_CMD_NAV_RETURN_TO_LAUNCH``. Default: True.
-            **timeout_ack (float|None): ACK waiting timeout. Default: 2.
-            **timeout_set_mode (float|None): Mode change wait timeout used when switching to ``QRTL`` on QuadPlane. Default: 4.
+            use_qrtl (bool): On ArduPlane VTOL / QuadPlane, use ``QRTL`` mode instead of ``MAV_CMD_NAV_RETURN_TO_LAUNCH``. Default: ``True``.
+            **timeout_ack (float|None): ACK waiting timeout. Default: ``2``.
+            **timeout_set_mode (float|None): Mode change wait timeout used when switching to ``QRTL`` on QuadPlane (or confirming ``RTL`` on ArduPlane). Default: ``4``.
 
         Returns:
             bool: Result of the request.
@@ -3183,7 +3183,7 @@ class _FlightControl(_System):
                 - ArduPilot's ``ODOMETRY`` handler strictly requires ``frame_id = MAV_FRAME_LOCAL_FRD`` and
                   ``child_frame_id = MAV_FRAME_BODY_FRD`` (any other combination is silently ignored). Leaving
                   ``frame_id=None`` automatically selects ``MAV_FRAME_LOCAL_FRD`` on ArduPilot.
-                - ArduPilot rotates linear velocity ``(vx, vy, vz)`` into earth frame using ``q`` (``vel = q * vel``).
+                - ArduPilot rotates linear velocity ``(vx, vy, vz)`` into earth frame using ``q`` (``vel_earth = q * vel_body``).
                   Always provide a valid quaternion ``q`` when sending linear velocities (and on EKF2, also when
                   sending pose), otherwise measurements become ``NaN`` and are discarded by the EKF.
                 - On EKF3, pose-only odometry (finite ``x, y, z, q`` with ``vx, vy, vz = NaN``) is supported.

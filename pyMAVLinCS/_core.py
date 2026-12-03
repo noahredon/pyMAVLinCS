@@ -2140,7 +2140,7 @@ class _Core:
         Returns:
             mavtypes.RcChannels:
                 - chancount (int|float): Total number of active RC channels received.
-                - channels (tuple[int, ...]): Raw PWM values in microseconds for active channels (``chan1_raw``..``chanN_raw``).
+                - channels (tuple[int, ...]): Raw PWM values in microseconds for active channels (``chan1_raw`` to ``chanN_raw``).
                 - rssi (int|float): RC receive signal strength indicator (``0``-``254``).
 
         Note:
