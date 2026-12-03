@@ -450,8 +450,9 @@ class TimesyncHandler:
         """
         self._logger: logging.Logger = logger
         self._master: mavutil.mavfile = master
+        self._lock: threading.Lock = threading.Lock()
         self._latence_ms_by_sysidcompid: dict[tuple[int, int], float] = {}
-        self._all_ts1_sent: list[float] = []
+        self._all_ts1_sent: list[int] = []
         self._send_automatic_timesync: bool = send_automatic_timesync
         self._timesync_delay: int = timesync_delay
         self._nb_heartbeat_since_last_timesync: int = timesync_delay # Counts HEARTBEAT messages for TIMESYNC
@@ -466,7 +467,10 @@ class TimesyncHandler:
         Args:
             master (mavutil.mavfile): Master connection.
         """
-        self._master = master
+        with self._lock:
+            self._master = master
+            self._all_ts1_sent.clear()
+            self._latence_ms_by_sysidcompid.clear()
 
     def send_timesync(self) -> bool:
         """Broadcasts a ``TIMESYNC`` request to measure connection latencies.
@@ -488,10 +492,11 @@ class TimesyncHandler:
             m (MAVLink_message): Sent ``TIMESYNC`` message.
         """
         if m.tc1 == 0: # Sending a request
-            if m.ts1 not in self._all_ts1_sent:
-                self._all_ts1_sent.append(m.ts1)
-            if len(self._all_ts1_sent) > 10:
-                self._all_ts1_sent.pop(0) # Prevent list from growing too large
+            with self._lock:
+                if m.ts1 not in self._all_ts1_sent:
+                    self._all_ts1_sent.append(m.ts1)
+                if len(self._all_ts1_sent) > 10:
+                    self._all_ts1_sent.pop(0) # Prevent list from growing too large
     
     def _heartbeat_sent_callback(self):
         """Called on each outgoing ``HEARTBEAT``."""
@@ -513,30 +518,34 @@ class TimesyncHandler:
         """
         tc1 = m.tc1
         ts1 = m.ts1
-        if ts1 in self._all_ts1_sent and tc1 != 0: # Response to one of our TIMESYNC
+        with self._lock:
+            is_our_response = (tc1 != 0 and ts1 in self._all_ts1_sent)
+        if is_our_response: # Response to one of our TIMESYNC
             round_trip_ns = max(time.monotonic_ns() - ts1, 0) # Avoid internal clock errors
-            latency_ns = round_trip_ns // 2
+            latency_ns = round_trip_ns / 2.0
             key = (m.get_srcSystem(), m.get_srcComponent())
-            latency_ms = int(latency_ns // 1e6)
-            self._latence_ms_by_sysidcompid[key] = latency_ms
+            latency_ms = latency_ns / 1e6
+            with self._lock:
+                self._latence_ms_by_sysidcompid[key] = latency_ms
             if not self._send_automatic_timesync:
-                self._logger.debug("New latency with %s: %s ms", key, latency_ms)
+                self._logger.debug("New latency with %s: %.3f ms", key, latency_ms)
             return True
         else:
-            if m.tc1 == 0: # It is a request
-                self._master.mav.timesync_send(self._ts1, m.ts1)
+            if tc1 == 0 and self._master is not None: # It is a request
+                self._master.mav.timesync_send(self._ts1, ts1)
             return False
     
-    def get_latence_ms_with_sysidcompid(self, key: tuple[int, int]) -> int:
+    def get_latence_ms_with_sysidcompid(self, key: tuple[int, int]) -> float:
         """Returns the estimated one-way latency between our system and ``(sysid, compid)`` in ms.
 
         Args:
             key (tuple[int, int]): Target ``(sysid, compid)`` tuple.
 
         Returns:
-            int: Estimated one-way latency in milliseconds, or ``NaN`` if no data has been received.
+            float: Estimated one-way latency in milliseconds, or ``NaN`` if no data has been received.
         """
-        return self._latence_ms_by_sysidcompid.get(key, nan)
+        with self._lock:
+            return self._latence_ms_by_sysidcompid.get(key, nan)
 
 
 class MavLogger:

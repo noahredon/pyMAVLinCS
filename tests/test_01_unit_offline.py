@@ -3601,7 +3601,16 @@ def test_monotonic_clock_resilience_offline(monkeypatch):
         decoded = mav.master.mav.decode(bytearray(pkt))
         assert ts_handler.parse(decoded) is True
         latency_ms = ts_handler.get_latence_ms_with_sysidcompid((1, 1))
-        assert 0 <= latency_ms < 1000
+        assert isinstance(latency_ms, float) and 0.0 <= latency_ms < 1000.0
+
+        # Incoming TIMESYNC request (tc1=0) triggers a reply
+        replies = []
+        mav.set_additional_send_callback(lambda m: replies.append(m) if m.get_type() == "TIMESYNC" else None)
+        req_pkt = ap_mav.timesync_encode(tc1=0, ts1=999999).pack(ap_mav)
+        req_msg = mav.master.mav.decode(bytearray(req_pkt))
+        assert ts_handler.parse(req_msg) is False
+        assert len(replies) == 1 and replies[0].tc1 != 0 and replies[0].ts1 == 999999
+        mav.set_additional_send_callback(None)
     finally:
         mav.close()
 

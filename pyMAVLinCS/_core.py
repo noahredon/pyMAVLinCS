@@ -2502,14 +2502,14 @@ class _Core:
             z_f=z
         )
 
-    def get_latence_ms_with_sysidcompid(self, key: tuple[int, int]) -> int:
+    def get_latence_ms_with_sysidcompid(self, key: tuple[int, int]) -> float:
         """Returns the estimated one-way link latency to ``(sysid, compid)`` in milliseconds.
 
         Args:
             key (tuple[int, int]): Target ``(sysid, compid)`` tuple.
 
         Returns:
-            int: Estimated one-way latency in milliseconds.
+            float: Estimated one-way latency in milliseconds.
 
         Note:
             Returns ``NaN`` if no ``TIMESYNC`` response has been received.
