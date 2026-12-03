@@ -312,11 +312,47 @@ def test_offline_open_close_and_thread_lifecycle(tmp_path):
     assert math.isnan(mav.get_distance_with_local_pos(0.0, 0.0))
     assert mav.mode_mapping() is None
 
+    # Re-opening while still active cleanly closes the previous master socket/thread
+    first_master = mav.master
+    mav.open(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0)
+    assert mav.master is not first_master
+    assert first_master.port.fileno() == -1
+    assert mav.mavthread.is_thread_active() is True
+
     mav.close()
     assert mav.mavthread.is_thread_active() is False
+    assert mav.master is None
 
-    # Re-open connection explicitly via open()
-    mav.open(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0)
+    # Re-open after close(), verifying open() ignores non-vehicle HEARTBEATs on compid=1
+    import socket, threading
+    probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe_sock.bind(("127.0.0.1", 0))
+    udp_port = probe_sock.getsockname()[1]
+    probe_sock.close()
+
+    def send_heartbeats():
+        time.sleep(0.08)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            gcs_mav = mavutil.mavlink.MAVLink(None, srcSystem=99, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+            veh_mav = mavutil.mavlink.MAVLink(None, srcSystem=42, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+            gcs_hb = gcs_mav.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0
+            ).pack(gcs_mav)
+            veh_hb = veh_mav.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 0, 0, 4
+            ).pack(veh_mav)
+            s.sendto(gcs_hb, ("127.0.0.1", udp_port))
+            time.sleep(0.03)
+            s.sendto(veh_hb, ("127.0.0.1", udp_port))
+        finally:
+            s.close()
+
+    sender = threading.Thread(target=send_heartbeats, daemon=True)
+    sender.start()
+    mav.open(address=f"udpin:127.0.0.1:{udp_port}", timeout_heartbeat=2.0, pos_rate=0)
+    sender.join(timeout=2.0)
+    assert mav.master.target_system == 42
     assert mav.mavthread.is_thread_active() is True
     mav.close()
     assert mav.mavthread.is_thread_active() is False

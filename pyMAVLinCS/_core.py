@@ -355,6 +355,17 @@ class _Core:
         """
         timeout_heartbeat = kwargs.get('timeout_heartbeat', None)
         pos_rate = kwargs.get('pos_rate', 4)
+
+        # Cleanly tear down any previously active connection before reopening (without closing _mavlogger)
+        if self.mavthread.is_thread_active():
+            self.mavthread.stop_thread()
+        if self.master is not None:
+            try:
+                self.master.close()
+            except Exception:
+                self.logger.exception("Error while closing previous MAVLink connection")
+            self.master = None
+
         self.logger.debug("Loading MAVLink version and dialect..")
         os.environ['MAVLINK20'] = '1'
         os.environ.pop('MAVLINK09', None)
@@ -401,7 +412,7 @@ class _Core:
                         raise TimeoutError("No HEARTBEAT received")
 
                     self.logger.info("HEARTBEAT received from (%s:%s)", hb.get_srcSystem(), hb.get_srcComponent())
-                    if (target_system is None or hb.get_srcSystem() == target_system) and hb.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1:
+                    if (target_system is None or hb.get_srcSystem() == target_system) and self._is_vehicle_heartbeat(hb):
                         self.master.target_system = hb.get_srcSystem()
                         self.master.target_component = mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
                         self.logger.info("Stop waiting for HEARTBEAT")
@@ -469,10 +480,14 @@ class _Core:
 
             self.logger.info("Connection initialized")
         except (KeyboardInterrupt, Exception) as e:
+            if self.mavthread.is_thread_active():
+                self.mavthread.stop_thread()
             try:
-                self.master.close()
+                if self.master is not None:
+                    self.master.close()
             except Exception:
                 pass
+            self.master = None
             raise e
 
     def close(self):
@@ -497,6 +512,7 @@ class _Core:
                 self.master.close()
         except Exception:
             self.logger.exception("Error while closing MAVLink connection")
+        self.master = None
         
         # Close internal MAV logger
         self._mavlogger.close()
