@@ -865,7 +865,7 @@ class _System(_Core):
             self.logger.warning("NAMED_VALUE_INT name too long: truncated")
         self.logger.debug("Sending named value int: %s", value)
         self.master.mav.named_value_int_send(
-            self.time_boot_ms, # time_boot_ms
+            self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             name.encode("ascii"), # name
             value # value
         )

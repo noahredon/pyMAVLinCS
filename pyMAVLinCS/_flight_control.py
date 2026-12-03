@@ -1143,7 +1143,7 @@ class _FlightControl(_System):
             yaw_val = float(yaw)
 
         self.master.mav.set_position_target_global_int_send(
-            self.time_boot_ms, # time_boot_ms
+            self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, # coordinate_frame
@@ -1232,7 +1232,7 @@ class _FlightControl(_System):
             yaw_val = float(yaw)
 
         self.master.mav.set_position_target_local_ned_send(
-            self.time_boot_ms, # time_boot_ms
+            self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_FRAME_LOCAL_NED, # coordinate_frame
@@ -1318,7 +1318,7 @@ class _FlightControl(_System):
             yaw_val = float(yaw)
 
         self.master.mav.set_position_target_local_ned_send(
-            self.time_boot_ms, # time_boot_ms
+            self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
             mavutil.mavlink.MAV_FRAME_LOCAL_NED, # coordinate_frame
@@ -2266,7 +2266,7 @@ class _FlightControl(_System):
                 self.logger.info("Vehicle already in the air: sending goto request instead of normal takeoff..")
                 current_lat, current_lon, _, _ = self.position_gps(source_system=target_system)
                 self.master.mav.set_position_target_global_int_send(
-                    self.time_boot_ms, # time_boot_ms
+                    self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
                     target_system, # target_system
                     mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                     mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, # coordinate_frame
@@ -2362,7 +2362,7 @@ class _FlightControl(_System):
                         self.logger.info("Sending goto repositioning request to %s. alt: %s..", target_system, altitude)
                         current_lat, current_lon, _, _ = self.position_gps(source_system=target_system)
                         self.master.mav.set_position_target_global_int_send(
-                            self.time_boot_ms, # time_boot_ms
+                            self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
                             target_system, # target_system
                             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, # coordinate_frame

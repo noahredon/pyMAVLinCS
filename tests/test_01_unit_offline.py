@@ -3539,6 +3539,17 @@ def test_monotonic_clock_resilience_offline(monkeypatch):
         assert 0 <= mav.time_boot < 10
         assert 0 <= mav.time_boot_ms < 10_000
 
+        # 1b. time_boot_ms stays unbounded for GCS callers, while uint32_t MAVLink messages mask & 0xFFFFFFFF
+        saved_boot = mav._time_boot
+        sent_nvi = []
+        mav.set_additional_send_callback(lambda m: sent_nvi.append(m) if m.get_type() == "NAMED_VALUE_INT" else None)
+        mav._time_boot = time.monotonic() - (0x100000000 / 1000.0) - 0.5
+        assert mav.time_boot_ms > 0xFFFFFFFF
+        assert mav.send_named_value_int(1, "UPTIME") is True
+        assert sent_nvi and 0 <= sent_nvi[-1].time_boot_ms < 5_000
+        mav.set_additional_send_callback(None)
+        mav._time_boot = saved_boot
+
         # 2. recv_match(), wait_motors_armed(), and wait_for_home() must honor real timeout
         # even if wall-clock jumps backward (no hang) or forward (no premature timeout) mid-wait.
         for jump in (-3600.0, +3600.0):
