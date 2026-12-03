@@ -1383,6 +1383,16 @@ def test_aeronautical_and_flight_status_telemetry_offline():
         assert math.isclose(nav.aspd_error, -0.75, rel_tol=1e-5)
         assert math.isclose(nav.xtrack_error, 4.25, rel_tol=1e-5)
 
+        # ArduPlane (FW & QuadPlane) sends aspd_error in cm/s (PR#7933) -> converted to m/s; PX4 stays m/s
+        inject(ap_mav.nav_controller_output_encode(0.0, 0.0, 0, 0, 0, 0.0, 250.0, 0.0))
+        for mtype, ap_type, expected_aspd in [
+            (mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 2.5),
+            (mavutil.mavlink.MAV_TYPE_VTOL_TILTROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 2.5),
+            (mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_PX4, 250.0),
+        ]:
+            inject(ap_mav.heartbeat_encode(mtype, ap_type, 0, 0, mavutil.mavlink.MAV_STATE_ACTIVE))
+            assert math.isclose(mav.nav_controller_output().aspd_error, expected_aspd, rel_tol=1e-5)
+
         # 3. airspeed_healthy(): not present -> None, present & healthy -> True, present & unhealthy -> False
         bit = mavutil.mavlink.MAV_SYS_STATUS_SENSOR_DIFFERENTIAL_PRESSURE
         inject(ap_mav.sys_status_encode(0, 0, 0, 0, 12000, -1, 100, 0, 0, 0, 0, 0, 0))

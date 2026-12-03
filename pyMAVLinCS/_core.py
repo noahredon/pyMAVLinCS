@@ -1327,14 +1327,26 @@ class _Core:
                 - xtrack_error (float): Current crosstrack error on x-y plane in meters.
 
         Note:
-            All returned values are ``NaN`` if no ``NAV_CONTROLLER_OUTPUT`` message has been received.
-            Use ``set_msg_rate("NAV_CONTROLLER_OUTPUT", rate)`` if your flight controller does not stream it by default.
+            - All returned values are ``NaN`` if no ``NAV_CONTROLLER_OUTPUT`` message has been received.
+            - Use ``set_msg_rate("NAV_CONTROLLER_OUTPUT", rate)`` if your flight controller does not stream it by default.
+            - On **ArduPlane** (Fixed-Wing / QuadPlane), ``NAV_CONTROLLER_OUTPUT.aspd_error`` is historically sent in
+              ``cm/s`` (ArduPilot PR#7933); ``pyMAVLinCS`` automatically divides it by ``100.0`` so ``aspd_error`` is
+              always returned in **m/s** consistently across ArduPilot and PX4.
         """
         m = self.get_msg(
             msg_type="NAV_CONTROLLER_OUTPUT",
             source_system=source_system
         )
         if m:
+            aspd_error = float(m.aspd_error)
+            if (
+                self.autopilot_int(source_system=source_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+                and self.vehicle_type_int(source_system=source_system) in (
+                    mavutil.mavlink.MAV_TYPE_FIXED_WING,
+                    *self._VTOL_MAV_TYPES,
+                )
+            ):
+                aspd_error /= 100.0
             return mavtypes.NavControllerOutput(
                 nav_roll=float(m.nav_roll),
                 nav_pitch=float(m.nav_pitch),
@@ -1342,7 +1354,7 @@ class _Core:
                 target_bearing=int(m.target_bearing),
                 wp_dist=int(m.wp_dist),
                 alt_error=float(m.alt_error),
-                aspd_error=float(m.aspd_error),
+                aspd_error=aspd_error,
                 xtrack_error=float(m.xtrack_error),
             )
         return mavtypes.NavControllerOutput(
