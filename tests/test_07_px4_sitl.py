@@ -213,3 +213,27 @@ def test_px4_parameters_int32_and_float(px4_drone, tmp_path):
     loaded = px4_drone.load_parameters(out_file, apply=False)
     assert loaded is not None
     assert loaded["SYS_AUTOSTART"] == 10040.0
+
+
+def test_px4_set_mode_offboard(px4_drone):
+    """Verifies switching to OFFBOARD on PX4 SITL (PX4 emits dynamic base_mode != px4_map[OFFBOARD][0])."""
+    import threading
+
+    stop_stream = threading.Event()
+
+    def stream_setpoints():
+        while not stop_stream.is_set():
+            px4_drone.set_local_pos_target(x=0.0, y=0.0, z=0.0)
+            time.sleep(0.1)
+
+    streamer = threading.Thread(target=stream_setpoints, daemon=True)
+    streamer.start()
+    try:
+        # PX4 requires offboard setpoints streamed before accepting OFFBOARD mode
+        time.sleep(0.6)
+        assert px4_drone.set_mode("OFFBOARD", timeout_ack=3, timeout_set_mode=4) is True
+        assert px4_drone.mode() == "OFFBOARD"
+    finally:
+        stop_stream.set()
+        streamer.join(timeout=2.0)
+        assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True

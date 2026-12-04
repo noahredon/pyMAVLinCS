@@ -4452,3 +4452,48 @@ def test_px4_parameters_byte_union_offline(tmp_path):
         assert math.isclose(param_store[by_name["MIS_TAKEOFF_ALT"]][1], 20.0, rel_tol=1e-6)
     finally:
         mav.close()
+
+
+def test_px4_wait_mode_changed_ignores_dynamic_base_mode_offline():
+    """Tests PX4 mode confirmation in wait_mode_changed()/set_mode() when PX4 emits dynamic base_mode flags."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def push_px4_hb(base_mode: int, main_mode: int, sub_mode: int = 0):
+            custom_mode = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            pkt = px4.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR,
+                mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                base_mode,
+                custom_mode,
+                mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4)
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav._recv_msg_callback(msg)
+            mav.master.post_message(msg)
+
+        # OFFBOARD: PX4 emits base_mode=17 (1|16) or 1, never 29 (px4_map["OFFBOARD"] = (29, 6, 0))
+        push_px4_hb(base_mode=17, main_mode=6, sub_mode=0)
+        assert mav.wait_mode_changed("OFFBOARD", timeout=0.5) is True
+
+        # FOLLOWME: PX4 emits base_mode=17, never 29 (px4_map["FOLLOWME"] = (29, 4, 8))
+        push_px4_hb(base_mode=17, main_mode=4, sub_mode=8)
+        assert mav.wait_mode_changed("FOLLOWME", timeout=0.5) is True
+
+        # MANUAL on Fixed-Wing / Rover: PX4 emits base_mode=65 (1|64), never 81 (px4_map["MANUAL"] = (81, 1, 0))
+        push_px4_hb(base_mode=65, main_mode=1, sub_mode=0)
+        assert mav.wait_mode_changed("MANUAL", timeout=0.5) is True
+
+        # HITL + ARMED: MAV_MODE_FLAG_HIL_ENABLED (32) and SAFETY_ARMED (128) set in base_mode
+        push_px4_hb(base_mode=29 | 32 | 128, main_mode=4, sub_mode=3)
+        assert mav.wait_mode_changed("LOITER", timeout=0.5) is True
+
+        # Negative cases: wrong sub_mode or CUSTOM_MODE_ENABLED cleared must not match
+        assert mav.wait_mode_changed("MISSION", timeout=0.15) is False
+        push_px4_hb(base_mode=16, main_mode=6, sub_mode=0)  # bit 0 (CUSTOM_MODE_ENABLED) cleared
+        assert mav.wait_mode_changed("OFFBOARD", timeout=0.15) is False
+    finally:
+        mav.close()
