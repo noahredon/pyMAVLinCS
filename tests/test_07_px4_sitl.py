@@ -237,3 +237,42 @@ def test_px4_set_mode_offboard(px4_drone):
         stop_stream.set()
         streamer.join(timeout=2.0)
         assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+
+
+def test_px4_takeoff_relative_and_amsl(px4_drone):
+    """Verifies PX4 takeoff with HOME-relative altitude (default) and airborne altitude update with is_amsl=True."""
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    home = px4_drone.wait_for_home(timeout=5.0)
+    if math.isnan(home.altitude_home):
+        home = px4_drone.request_home_position(timeout_ack=3, timeout_home_reception=3)
+    assert not math.isnan(home.altitude_home)
+
+    # Arm vehicle
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    try:
+        # Refresh HOME after arming (PX4 updates HOME upon arming)
+        time.sleep(0.5)
+        home_alt = px4_drone.home_position().altitude_home
+        assert not math.isnan(home_alt)
+
+        # 1. Ground takeoff to 10 m relative (converted internally to home_alt + 10 m AMSL)
+        assert px4_drone.takeoff(10.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+        gps = px4_drone.position_gps()
+        assert abs(gps.alt - (home_alt + 10.0)) < 2.5
+
+        # 2. Already airborne: climb to home_alt + 16 m using is_amsl=True (via DO_REPOSITION)
+        target_amsl = home_alt + 16.0
+        assert px4_drone.takeoff(target_amsl, is_amsl=True, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+        gps = px4_drone.position_gps()
+        assert abs(gps.alt - target_amsl) < 2.5
+    finally:
+        # Land and wait for PX4 auto-disarm so subsequent tests start cleanly on the ground
+        px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
+        assert px4_drone.wait_motors_disarmed(timeout=35) is True
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

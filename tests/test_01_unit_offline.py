@@ -4497,3 +4497,114 @@ def test_px4_wait_mode_changed_ignores_dynamic_base_mode_offline():
         assert mav.wait_mode_changed("OFFBOARD", timeout=0.15) is False
     finally:
         mav.close()
+
+
+def test_px4_and_ardupilot_takeoff_amsl_offline():
+    """Tests PX4 takeoff (REL->AMSL, NaN params, FW pitch, already-airborne DO_REPOSITION) and is_amsl on both autopilots."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent_cmds = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(autopilot: int, vtype: int, custom_mode: int = 0):
+            inject(ap.heartbeat_encode(
+                vtype, autopilot,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                custom_mode, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(ap))
+
+        def push_gps(rel_alt_m: float, amsl_alt_m: float):
+            inject(ap.global_position_int_encode(
+                1000, int(47.3977 * 1e7), int(8.5456 * 1e7),
+                int(amsl_alt_m * 1000), int(rel_alt_m * 1000), 0, 0, 0, 0,
+            ).pack(ap))
+
+        def push_home(amsl_alt_m: float):
+            inject(ap.home_position_encode(
+                int(47.3977 * 1e7), int(8.5456 * 1e7), int(amsl_alt_m * 1000),
+                0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0,
+            ).pack(ap))
+
+        def push_landed_state(state: int):
+            inject(ap.extended_sys_state_encode(
+                mavutil.mavlink.MAV_VTOL_STATE_UNDEFINED, state,
+            ).pack(ap))
+
+        def on_send(m):
+            mtype = m.get_type()
+            if mtype in ("COMMAND_LONG", "COMMAND_INT"):
+                sent_cmds.append(m)
+                inject(ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. PX4 Multirotor ground takeoff (is_amsl=False -> HOME 488.0 + 15.0 = 503.0 m AMSL, NaN params1..6)
+        push_hb(mavutil.mavlink.MAV_AUTOPILOT_PX4, mavutil.mavlink.MAV_TYPE_QUADROTOR)
+        push_gps(rel_alt_m=0.0, amsl_alt_m=488.0)
+        push_home(amsl_alt_m=488.0)
+        push_landed_state(mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND)
+
+        sent_cmds.clear()
+        assert mav.takeoff(15.0, timeout_ack=1.0, timeout_takeoff=0) is True
+        assert len(sent_cmds) == 1
+        cmd = sent_cmds[0]
+        assert cmd.get_type() == "COMMAND_LONG"
+        assert cmd.command == mavutil.mavlink.MAV_CMD_NAV_TAKEOFF
+        assert all(math.isnan(p) for p in (cmd.param1, cmd.param2, cmd.param3, cmd.param4, cmd.param5, cmd.param6))
+        assert math.isclose(cmd.param7, 503.0, abs_tol=1e-3)
+
+        # 2. PX4 ground takeoff with is_amsl=True sends altitude directly
+        sent_cmds.clear()
+        assert mav.takeoff(512.0, is_amsl=True, timeout_ack=1.0, timeout_takeoff=0) is True
+        assert math.isclose(sent_cmds[0].param7, 512.0, abs_tol=1e-3)
+
+        # 3. PX4 Fixed-Wing forwards non-zero pitch in param1 while keeping param4=NaN (no GUIDED_COURSE North)
+        push_hb(mavutil.mavlink.MAV_AUTOPILOT_PX4, mavutil.mavlink.MAV_TYPE_FIXED_WING)
+        sent_cmds.clear()
+        assert mav.takeoff(30.0, pitch=12.0, timeout_ack=1.0, timeout_takeoff=0) is True
+        assert math.isclose(sent_cmds[0].param1, 12.0, abs_tol=1e-3)
+        assert math.isnan(sent_cmds[0].param4)
+        assert math.isclose(sent_cmds[0].param7, 518.0, abs_tol=1e-3)
+
+        # 4. PX4 already airborne delegates to COMMAND_INT(DO_REPOSITION) with INT32_MAX lat/lon and AMSL z
+        push_hb(mavutil.mavlink.MAV_AUTOPILOT_PX4, mavutil.mavlink.MAV_TYPE_QUADROTOR)
+        push_gps(rel_alt_m=10.0, amsl_alt_m=498.0)
+        push_landed_state(mavutil.mavlink.MAV_LANDED_STATE_IN_AIR)
+        sent_cmds.clear()
+        assert mav.takeoff(20.0, timeout_ack=1.0, timeout_takeoff=0) is True
+        assert len(sent_cmds) == 1
+        cmd = sent_cmds[0]
+        assert cmd.get_type() == "COMMAND_INT"
+        assert cmd.command == mavutil.mavlink.MAV_CMD_DO_REPOSITION
+        assert cmd.frame == mavutil.mavlink.MAV_FRAME_GLOBAL
+        assert cmd.x == 2147483647 and cmd.y == 2147483647
+        assert math.isnan(cmd.param4)
+        assert math.isclose(cmd.z, 508.0, abs_tol=1e-3)
+
+        # 5. PX4 fails safely when is_amsl=False and HOME_POSITION cannot be obtained
+        mav.master.messages.pop("HOME_POSITION", None)
+        mav.master.sysid_state[1].messages.pop("HOME_POSITION", None)
+        assert mav.takeoff(15.0, timeout_ack=0.1, timeout_takeoff=0) is False
+
+        # 6. ArduCopter with is_amsl=True converts AMSL -> HOME-relative altitude (and rejects <= HOME)
+        push_hb(mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavutil.mavlink.MAV_TYPE_QUADROTOR, custom_mode=4)  # GUIDED
+        push_gps(rel_alt_m=0.0, amsl_alt_m=500.0)
+        push_home(amsl_alt_m=500.0)
+        push_landed_state(mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND)
+        sent_cmds.clear()
+        assert mav.takeoff(520.0, is_amsl=True, timeout_ack=1.0, timeout_takeoff=0) is True
+        assert sent_cmds[0].command == mavutil.mavlink.MAV_CMD_NAV_TAKEOFF
+        assert math.isclose(sent_cmds[0].param7, 20.0, abs_tol=1e-3)
+        assert mav.takeoff(495.0, is_amsl=True, timeout_ack=1.0, timeout_takeoff=0) is False
+    finally:
+        mav.close()

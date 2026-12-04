@@ -2174,6 +2174,42 @@ class _FlightControl(_System):
         is_fixed_wing = (vtype == mavutil.mavlink.MAV_TYPE_FIXED_WING) and not is_vtol
         return is_vtol, is_fixed_wing
 
+    def _get_home_altitude_amsl(
+        self, target_system: int, timeout_ack: float|None = 2.0
+    ) -> float|None:
+        """Returns ``HOME_POSITION.altitude_home`` (AMSL, m), requesting it once if not cached."""
+        home_alt = self.home_position(source_system=target_system).altitude_home
+        if not math.isnan(home_alt):
+            return float(home_alt)
+        req_timeout = 2.0 if (timeout_ack is None or timeout_ack == 0) else float(timeout_ack)
+        home = self.request_home_position(
+            target_system=target_system,
+            timeout_ack=req_timeout,
+            timeout_home_reception=req_timeout,
+        )
+        if not math.isnan(home.altitude_home):
+            return float(home.altitude_home)
+        self.logger.error("HOME_POSITION unavailable: cannot convert between relative and AMSL altitude")
+        return None
+
+    def _rel_alt_to_amsl(
+        self, rel_alt: float, target_system: int, timeout_ack: float|None = 2.0
+    ) -> float|None:
+        """Converts an altitude relative to HOME (m) into AMSL (m) using ``HOME_POSITION``."""
+        home_alt = self._get_home_altitude_amsl(target_system=target_system, timeout_ack=timeout_ack)
+        if home_alt is None:
+            return None
+        return home_alt + float(rel_alt)
+
+    def _amsl_to_rel_alt(
+        self, amsl_alt: float, target_system: int, timeout_ack: float|None = 2.0
+    ) -> float|None:
+        """Converts an AMSL altitude (m) into an altitude relative to HOME (m) using ``HOME_POSITION``."""
+        home_alt = self._get_home_altitude_amsl(target_system=target_system, timeout_ack=timeout_ack)
+        if home_alt is None:
+            return None
+        return float(amsl_alt) - home_alt
+
     def takeoff(self,
             altitude: float,
             pitch: float = 0,
@@ -2182,7 +2218,7 @@ class _FlightControl(_System):
         ) -> bool:
         """Perform an automated takeoff. Make sure to arm the vehicle beforehand.
 
-        Automatically adapts the takeoff strategy on ArduPilot to the vehicle type:
+        Automatically adapts the takeoff strategy to the autopilot and vehicle type:
 
         - **Multirotors / VTOL / QuadPlane (ArduPilot)**: Takeoff in ``GUIDED`` mode
           (vertical takeoff; if already airborne, updates target altitude).
@@ -2190,9 +2226,13 @@ class _FlightControl(_System):
           (using the autopilot's configured ``TKOFF_ALT``, ``TKOFF_LVL_PITCH``, and ``TKOFF_DIST`` parameters by default).
 
         Args:
-            altitude (float): Target takeoff altitude relative to HOME (m). Must be strictly positive.
-            pitch (float): Minimum takeoff pitch angle (deg). Ignored on VTOL vertical takeoff, and only written to ``TKOFF_LVL_PITCH`` on Fixed-Wing if ``update_tkoff_params=True`` and ``pitch > 0``. Default: ``0``.
+            altitude (float): Target takeoff altitude in meters. Interpreted as relative to HOME by default
+                (must be strictly positive), or as AMSL (Mean Sea Level) when ``is_amsl=True``.
+            pitch (float): Minimum takeoff pitch angle (deg). Ignored on VTOL vertical takeoff, only written to
+                ``TKOFF_LVL_PITCH`` on ArduPlane if ``update_tkoff_params=True`` and ``pitch > 0``, and only
+                forwarded on PX4 Fixed-Wing when non-zero. Default: ``0``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **is_amsl (bool): If ``True``, ``altitude`` is interpreted directly as an AMSL altitude (m). If ``False`` (default), ``altitude`` is relative to HOME.
             **precision (float): Required altitude precision in meters to consider the takeoff successful. Default: ``1``.
             **timeout_ack (float|None): Timeout while waiting for command/parameter ACKs. ``0`` means no waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
             **timeout_set_mode (float|None): Timeout while waiting for the mode change. Default: ``4``.
@@ -2203,6 +2243,8 @@ class _FlightControl(_System):
             bool: Takeoff result.
 
         Note:
+            - On **PX4**, ``MAV_CMD_NAV_TAKEOFF`` expects an AMSL altitude: when ``is_amsl=False`` (default),
+              it converts ``altitude`` using ``HOME_POSITION.altitude_home``.
             - On Fixed-Wing (ArduPlane), ``TAKEOFF`` mode climbs at ``TKOFF_LVL_PITCH`` to ``TKOFF_ALT`` and then
               loiters at ``TKOFF_DIST`` meters ahead of the takeoff point. By default (``update_tkoff_params=False``),
               ``takeoff()`` does **not** modify these parameters on the flight controller: make sure ``altitude`` does
@@ -2213,13 +2255,14 @@ class _FlightControl(_System):
             - On Fixed-Wing (ArduPlane), make sure the aircraft is armed before calling ``takeoff()``
               (or arm right after if calling with ``timeout_takeoff=0``).
             - On VTOL / QuadPlane (ArduPlane), vertical takeoff in ``GUIDED`` mode requires the vehicle to be
-              armed beforehand; ``pitch`` is ignored during vertical VTOL climb.
+              armed beforehand; ``pitch`` is ignored during vertical VTOL climb. When ``is_amsl=False``,
               ``altitude`` is interpreted as an offset above the vehicle's current position, not above HOME.
             - On **ArduCopter** with an active downward rangefinder configured as terrain source
               (``TERRAIN_FROM_RANGEFINDER``) and ``altitude`` within rangefinder range, ArduPilot interprets
               ``altitude`` as AGL above the rangefinder rather than above HOME.
         """
         self.logger.debug("Starting takeoff..")
+        is_amsl = bool(kwargs.get('is_amsl', False))
         precision = kwargs.get('precision', 1)
         timeout_ack = kwargs.get('timeout_ack', 2)
         timeout_set_mode = kwargs.get('timeout_set_mode', 4)
@@ -2234,8 +2277,8 @@ class _FlightControl(_System):
         if self.master is None:
             self.logger.error("Master object is not defined!")
             return False
-        if not math.isfinite(altitude) or altitude <= 0:
-            self.logger.error("Invalid takeoff altitude: %s (must be > 0)", altitude)
+        if not math.isfinite(altitude) or (not is_amsl and altitude <= 0):
+            self.logger.error("Invalid takeoff altitude: %s (must be %s)", altitude, "finite" if is_amsl else "> 0")
             return False
         if not math.isfinite(pitch):
             self.logger.error("Invalid takeoff pitch: %s", pitch)
@@ -2244,18 +2287,120 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        _, _, relative_alt, _ = self.position_gps(source_system=target_system)
-        if math.isnan(relative_alt):
+        _, _, relative_alt, current_amsl = self.position_gps(source_system=target_system)
+        if math.isnan(relative_alt) or (is_amsl and math.isnan(current_amsl)):
             self.logger.error("No position received: impossible to takeoff with safety")
             return False
 
-        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system)
 
         goto_sent = False
         target_rel_alt = float(altitude)
+        target_amsl: float|None = float(altitude) if is_amsl else None
+        cmd_alt = float(altitude)
 
-        if is_ardupilot and is_fixed_wing:
+        if is_px4:
+            if not is_amsl:
+                target_amsl = self._rel_alt_to_amsl(altitude, target_system=target_system, timeout_ack=timeout_ack)
+                if target_amsl is None:
+                    return False
+
+            m = self.get_msg(
+                msg_type="EXTENDED_SYS_STATE",
+                source_system=target_system
+            )
+            already_airborne = bool(
+                m and (
+                    m.landed_state == mavutil.mavlink.MAV_LANDED_STATE_IN_AIR
+                    or m.landed_state == mavutil.mavlink.MAV_LANDED_STATE_TAKEOFF
+                )
+            )
+            if already_airborne:
+                self.logger.info(
+                    "PX4 vehicle already airborne: updating target altitude to %.2f m AMSL via DO_REPOSITION..",
+                    target_amsl,
+                )
+                self.master.mav.command_int_send(
+                    target_system,
+                    mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                    mavutil.mavlink.MAV_FRAME_GLOBAL,
+                    mavutil.mavlink.MAV_CMD_DO_REPOSITION,
+                    0,  # current
+                    0,  # autocontinue
+                    -1.0,  # param1: default groundspeed
+                    float(mavutil.mavlink.MAV_DO_REPOSITION_FLAGS_CHANGE_MODE),  # param2: switch to LOITER
+                    0.0,  # param3: reserved
+                    math.nan,  # param4: keep current yaw
+                    2147483647,  # x (INT32_MAX): hold current latitude
+                    2147483647,  # y (INT32_MAX): hold current longitude
+                    target_amsl,  # z: target altitude AMSL (m)
+                )
+                accepted = self.wait_command_ack(
+                    command=mavutil.mavlink.MAV_CMD_DO_REPOSITION,
+                    source_system=target_system,
+                    timeout=timeout_ack
+                )
+                if accepted is None:
+                    if self.mission_ended:
+                        self.logger.critical("End of mission")
+                    else:
+                        self.logger.critical("Takeoff altitude update failed: ack timeout")
+                    return False
+                elif not accepted:
+                    self.logger.error("Takeoff altitude update failed: refused")
+                    return False
+                goto_sent = True
+            else:
+                effective_pitch = float(pitch) if (is_fixed_wing and pitch != 0) else math.nan
+                self.logger.info(
+                    "Sending PX4 takeoff request to %s: (alt_amsl=%.2f m, pitch=%s)..",
+                    target_system, target_amsl, effective_pitch,
+                )
+                self.master.mav.command_long_send(
+                    target_system,
+                    mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                    mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+                    0,  # confirmation
+                    effective_pitch,  # param1: pitch (FW only; NaN otherwise)
+                    math.nan,  # param2: unused
+                    math.nan,  # param3: unused
+                    math.nan,  # param4: yaw (NaN = keep current heading; 0 forces GUIDED_COURSE North on FW)
+                    math.nan,  # param5: latitude (NaN = current)
+                    math.nan,  # param6: longitude (NaN = current)
+                    target_amsl,  # param7: target altitude AMSL (m)
+                )
+                accepted = self.wait_command_ack(
+                    command=mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+                    source_system=target_system,
+                    timeout=timeout_ack
+                )
+                if accepted is None:
+                    if self.mission_ended:
+                        self.logger.critical("End of mission")
+                    else:
+                        self.logger.critical("Takeoff failed: ack timeout")
+                    return False
+                elif not accepted:
+                    self.logger.error("Takeoff failed: refused")
+                    return False
+                goto_sent = True
+        elif is_ardupilot and is_fixed_wing:
+            if is_amsl:
+                rel_from_amsl = self._amsl_to_rel_alt(target_amsl, target_system=target_system, timeout_ack=timeout_ack)
+                if rel_from_amsl is None:
+                    return False
+                if rel_from_amsl <= 0:
+                    self.logger.error(
+                        "Invalid AMSL takeoff altitude %.2f m: resolved relative altitude %.2f m must be > 0",
+                        target_amsl, rel_from_amsl,
+                    )
+                    return False
+                cmd_alt = rel_from_amsl
+                target_rel_alt = rel_from_amsl
+
             if update_tkoff_params:
                 if pitch < 0:
                     self.logger.error("Invalid Fixed-Wing takeoff pitch: %s (must be >= 0)", pitch)
@@ -2263,7 +2408,7 @@ class _FlightControl(_System):
 
                 if not self.write_parameter(
                     parameter="TKOFF_ALT",
-                    value=float(altitude),
+                    value=float(cmd_alt),
                     target_system=target_system,
                     timeout_ack=timeout_ack
                 ):
@@ -2335,15 +2480,20 @@ class _FlightControl(_System):
                 # Send an upward goto when already airborne (vertical climb on Copter / VTOL)
                 self.logger.info("Vehicle already in the air: sending goto request instead of normal takeoff..")
                 current_lat, current_lon, _, _ = self.position_gps(source_system=target_system)
+                goto_frame = (
+                    mavutil.mavlink.MAV_FRAME_GLOBAL_INT
+                    if is_amsl
+                    else mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+                )
                 self.master.mav.set_position_target_global_int_send(
                     self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
                     target_system, # target_system
                     mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-                    mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, # coordinate_frame
+                    goto_frame, # coordinate_frame
                     0b110111111000, # type_mask
                     int(current_lat * 1e7), # lat_int
                     int(current_lon * 1e7), # lon_int
-                    altitude, # relative_alt
+                    float(target_amsl if is_amsl else altitude), # altitude (AMSL or relative)
                     0,0,0, # vx, vy, vz
                     0,0,0, # afx, afy, afz
                     0,0 # yaw, yaw_rate
@@ -2351,14 +2501,38 @@ class _FlightControl(_System):
                 goto_sent = True
 
             else:
-                if is_ardupilot and is_vtol:
+                if is_amsl:
+                    if is_ardupilot and is_vtol:
+                        # QuadPlane::do_user_takeoff() offsets upward from current_loc rather than HOME
+                        cmd_alt = target_amsl - current_amsl
+                        if cmd_alt <= 0:
+                            self.logger.error(
+                                "Invalid AMSL takeoff altitude %.2f m: must be above current altitude %.2f m",
+                                target_amsl, current_amsl,
+                            )
+                            return False
+                    else:
+                        rel_from_amsl = self._amsl_to_rel_alt(
+                            target_amsl, target_system=target_system, timeout_ack=timeout_ack
+                        )
+                        if rel_from_amsl is None:
+                            return False
+                        if rel_from_amsl <= 0:
+                            self.logger.error(
+                                "Invalid AMSL takeoff altitude %.2f m: resolved relative altitude %.2f m must be > 0",
+                                target_amsl, rel_from_amsl,
+                            )
+                            return False
+                        cmd_alt = rel_from_amsl
+                        target_rel_alt = rel_from_amsl
+                elif is_ardupilot and is_vtol:
                     # QuadPlane::do_user_takeoff() offsets upward from current_loc rather than HOME
                     start_rel_alt = self.position_gps(source_system=target_system).relative_alt
                     if not math.isnan(start_rel_alt):
                         target_rel_alt = start_rel_alt + float(altitude)
 
                 effective_pitch = 0 if (is_ardupilot and is_vtol) else pitch
-                self.logger.info("Sending takeoff request to %s: (alt, pitch): (%s, %s)..", target_system, altitude, effective_pitch)
+                self.logger.info("Sending takeoff request to %s: (alt, pitch): (%s, %s)..", target_system, cmd_alt, effective_pitch)
                 self.master.mav.command_long_send(
                     target_system, # target_system
                     mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
@@ -2369,7 +2543,7 @@ class _FlightControl(_System):
                     0, #param4 (Yaw)
                     0, # param5 (Latitude)
                     0, # param6 (Longitude)
-                    altitude # param7 (Altitude)
+                    cmd_alt # param7 (Altitude)
                 )
                 accepted = self.wait_command_ack(
                     command=mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
@@ -2386,13 +2560,17 @@ class _FlightControl(_System):
                     self.logger.error("Takeoff failed: refused")
                     return False
 
-        def _altitude_reached(rel_alt: float) -> bool:
+        def _altitude_reached(rel_alt: float, amsl_alt: float) -> bool:
+            if is_px4 or is_amsl:
+                if is_fixed_wing:
+                    return amsl_alt >= target_amsl - precision
+                return abs(amsl_alt - target_amsl) < precision
             if is_ardupilot and is_fixed_wing:
                 return rel_alt >= target_rel_alt - precision
             return abs(rel_alt - target_rel_alt) < precision
 
-        _, _, relative_alt, _ = self.position_gps(source_system=target_system)
-        if _altitude_reached(relative_alt):
+        _, _, relative_alt, current_amsl = self.position_gps(source_system=target_system)
+        if _altitude_reached(relative_alt, current_amsl):
             self.logger.info("Takeoff succeeded")
             return True
 
@@ -2408,8 +2586,8 @@ class _FlightControl(_System):
                 self.logger.critical("Mission stopped: stopping wait for takeoff completion")
                 return False
 
-            _, _, relative_alt, _ = self.position_gps(source_system=target_system)
-            if _altitude_reached(relative_alt):
+            _, _, relative_alt, current_amsl = self.position_gps(source_system=target_system)
+            if _altitude_reached(relative_alt, current_amsl):
                 self.logger.info("Altitude reached: stopping wait for takeoff completion")
                 return True
 
@@ -2431,15 +2609,20 @@ class _FlightControl(_System):
                     if pitch == 0 and m and m.landed_state == mavutil.mavlink.MAV_LANDED_STATE_IN_AIR:
                         self.logger.info("Sending goto repositioning request to %s. alt: %s..", target_system, altitude)
                         current_lat, current_lon, _, _ = self.position_gps(source_system=target_system)
+                        goto_frame = (
+                            mavutil.mavlink.MAV_FRAME_GLOBAL_INT
+                            if is_amsl
+                            else mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+                        )
                         self.master.mav.set_position_target_global_int_send(
                             self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
                             target_system, # target_system
                             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-                            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, # coordinate_frame
+                            goto_frame, # coordinate_frame
                             0b110111111000, # type_mask
                             int(current_lat * 1e7), # lat_int
                             int(current_lon * 1e7), # lon_int
-                            altitude, # relative_alt
+                            float(target_amsl if is_amsl else altitude), # altitude (AMSL or relative)
                             0,0,0, # vx, vy, vz
                             0,0,0, # afx, afy, afz
                             0,0 # yaw, yaw_rate
