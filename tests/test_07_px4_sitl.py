@@ -276,3 +276,50 @@ def test_px4_takeoff_relative_and_amsl(px4_drone):
         px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
         assert px4_drone.wait_motors_disarmed(timeout=35) is True
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_do_reposition_live(px4_drone):
+    """Verifies PX4 DO_REPOSITION with REL->AMSL conversion and INT32_MAX hold-current lat/lon (no Null Island flyaway)."""
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    try:
+        time.sleep(0.5)
+        home_alt = px4_drone.home_position().altitude_home
+        assert not math.isnan(home_alt)
+        assert px4_drone.takeoff(10.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+
+        # 1. Reposition ~15 m North and climb to 15 m relative (default MAV_FRAME_GLOBAL_RELATIVE_ALT)
+        start_gps = px4_drone.position_gps()
+        target_lat, target_lon = px4_drone.cartesian_to_geographic_point(start_gps.lat, start_gps.lon, 15.0, 0.0)
+        assert px4_drone.do_reposition(target_lat, target_lon, 15.0, force_guided=True, timeout_ack=3) is True
+        assert px4_drone.wait_proximity_with_gps_pos(target_lat, target_lon, radius_acceptance=3.0, timeout=25) is True
+        gps_after_xy = px4_drone.position_gps()
+        assert abs(gps_after_xy.alt - (home_alt + 15.0)) < 2.5
+
+        # 2. Altitude-only reposition (hold current lat/lon via INT32_MAX, must NOT fly toward (0, 0))
+        assert px4_drone.do_reposition(altitude=20.0, force_guided=True, timeout_ack=3) is True
+        alt_deadline = time.monotonic() + 20.0
+        while time.monotonic() < alt_deadline:
+            gps_cur = px4_drone.position_gps()
+            if abs(gps_cur.alt - (home_alt + 20.0)) < 1.5:
+                break
+            time.sleep(0.2)
+        gps_final = px4_drone.position_gps()
+        assert abs(gps_final.alt - (home_alt + 20.0)) < 2.5
+        drift_m = px4_drone.distance_between_two_gps_points(
+            lat_i=gps_after_xy.lat,
+            lat_f=gps_final.lat,
+            lon_i=gps_after_xy.lon,
+            lon_f=gps_final.lon,
+        )
+        assert drift_m < 5.0, f"Horizontal drift too large during altitude-only reposition: {drift_m:.1f} m"
+    finally:
+        px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
+        assert px4_drone.wait_motors_disarmed(timeout=40) is True
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

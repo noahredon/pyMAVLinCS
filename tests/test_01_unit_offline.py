@@ -2191,18 +2191,22 @@ def test_do_reposition_hold_current_offline(caplog):
         assert "change_speed()" not in caplog.text
         assert "change_heading()" in caplog.text
 
-        # PX4: NaN / 0 are preserved as-is, and speed / yaw do not warn
+        # PX4: speed / yaw do not warn, hold-current lat/lon uses INT32_MAX, and relative alt converts to AMSL
         inject(ap_mav.heartbeat_encode(
             mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4, 0, 0, mavutil.mavlink.MAV_STATE_ACTIVE
+        ))
+        inject(ap_mav.home_position_encode(
+            int(48.85 * 1e7), int(2.35 * 1e7), 100000,
+            0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0,
         ))
         caplog.clear()
         with caplog.at_level("WARNING"):
             assert mav.do_reposition(latitude=48.86, longitude=2.36, speed=8.0, yaw=1.5, timeout_ack=1.0) is True
         assert "DO_REPOSITION" not in caplog.text
-        assert recorded[-1][:3] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, int(48.86 * 1e7), int(2.36 * 1e7))
+        assert recorded[-1][:3] == (mavutil.mavlink.MAV_FRAME_GLOBAL, int(48.86 * 1e7), int(2.36 * 1e7))
         assert math.isnan(recorded[-1][3])
         assert mav.do_reposition(altitude=50.0, timeout_ack=1.0) is True
-        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, 0, 0, 50.0)
+        assert recorded[-1] == (mavutil.mavlink.MAV_FRAME_GLOBAL, 2147483647, 2147483647, 150.0)
     finally:
         mav.close()
 
@@ -4606,5 +4610,95 @@ def test_px4_and_ardupilot_takeoff_amsl_offline():
         assert sent_cmds[0].command == mavutil.mavlink.MAV_CMD_NAV_TAKEOFF
         assert math.isclose(sent_cmds[0].param7, 20.0, abs_tol=1e-3)
         assert mav.takeoff(495.0, is_amsl=True, timeout_ack=1.0, timeout_takeoff=0) is False
+    finally:
+        mav.close()
+
+
+def test_px4_do_reposition_amsl_and_int32_max_offline():
+    """Tests PX4 DO_REPOSITION: REL->AMSL conversion, INT32_MAX hold-current lat/lon, terrain rejection, and yaw preservation on FW/VTOL."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(vtype: int):
+            inject(px4.heartbeat_encode(
+                vtype, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                (4 << 16) | (3 << 24), mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def push_home(amsl_alt_m: float):
+            inject(px4.home_position_encode(
+                int(47.3977 * 1e7), int(8.5456 * 1e7), int(amsl_alt_m * 1000),
+                0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() in ("COMMAND_INT", "COMMAND_LONG"):
+                sent.append(m)
+                inject(px4.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+
+        mav.set_additional_send_callback(on_send)
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR)
+        push_home(488.0)
+
+        # 1. Default RELATIVE frame converts altitude via HOME (488 + 30 = 518 AMSL) and sends MAV_FRAME_GLOBAL
+        sent.clear()
+        assert mav.do_reposition(47.3980, 8.5460, 30.0, force_guided=True, timeout_ack=1.0) is True
+        cmd = sent[0]
+        assert cmd.frame == mavutil.mavlink.MAV_FRAME_GLOBAL
+        assert cmd.x == int(round(47.3980 * 1e7)) and cmd.y == int(round(8.5460 * 1e7))
+        assert math.isclose(cmd.z, 518.0, abs_tol=1e-3)
+        assert cmd.param2 == 1.0
+
+        # 2. Hold-current lat/lon (NaN or (0, 0)) sends INT32_MAX (never 0 Null Island!)
+        for args in ((math.nan, math.nan, 25.0), (0.0, 0.0, 25.0), (None, None, 25.0)):
+            sent.clear()
+            assert mav.do_reposition(*args, timeout_ack=1.0) is True
+            assert sent[0].x == 2147483647 and sent[0].y == 2147483647
+            assert math.isclose(sent[0].z, 513.0, abs_tol=1e-3)
+
+        # 3. Hold-current altitude (None / NaN / 0 in relative frame) sends z=NaN
+        for alt in (None, math.nan, 0.0):
+            sent.clear()
+            assert mav.do_reposition(47.3980, 8.5460, alt, timeout_ack=1.0) is True
+            assert math.isnan(sent[0].z)
+
+        # 4. Direct AMSL frame (MAV_FRAME_GLOBAL) passes z unmodified even without HOME_POSITION
+        mav.master.messages.pop("HOME_POSITION", None)
+        mav.master.sysid_state[1].messages.pop("HOME_POSITION", None)
+        sent.clear()
+        assert mav.do_reposition(47.3980, 8.5460, 525.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL, timeout_ack=1.0) is True
+        assert sent[0].frame == mavutil.mavlink.MAV_FRAME_GLOBAL
+        assert math.isclose(sent[0].z, 525.0, abs_tol=1e-3)
+
+        # 5. Relative frame without HOME_POSITION fails safely (no crash to low AMSL)
+        assert mav.do_reposition(47.3980, 8.5460, 30.0, timeout_ack=0.1) is False
+
+        # 6. Terrain frame is rejected safely on PX4
+        push_home(488.0)
+        sent.clear()
+        assert mav.do_reposition(47.3980, 8.5460, 30.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT, timeout_ack=1.0) is False
+        assert sent == []
+
+        # 7. PX4 Fixed-Wing / VTOL preserves param4 (yaw) instead of overwriting with ccw (0.0/1.0)
+        push_hb(mavutil.mavlink.MAV_TYPE_VTOL_TILTROTOR)
+        sent.clear()
+        assert mav.do_reposition(47.3980, 8.5460, 20.0, yaw=1.57, ccw=True, timeout_ack=1.0) is True
+        assert math.isclose(sent[0].param4, 1.57, abs_tol=1e-4)
+        sent.clear()
+        assert mav.do_reposition(47.3980, 8.5460, 20.0, timeout_ack=1.0) is True
+        assert math.isnan(sent[0].param4)
     finally:
         mav.close()

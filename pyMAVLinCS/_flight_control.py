@@ -1989,7 +1989,9 @@ class _FlightControl(_System):
               all ArduPilot vehicle types ignore ``yaw`` as a heading setpoint. Passing ``speed > 0`` or a finite
               ``yaw`` on those ArduPilot vehicles logs a warning; use ``change_speed()`` / ``change_heading()`` /
               ``set_gps_pos_target()`` instead.
-            - On **PX4**, ``0`` / ``NaN`` fields, ``speed``, and ``yaw`` are forwarded directly per the MAVLink specification.
+            - **PX4 specifics**: PX4's ``MAV_CMD_DO_REPOSITION`` always interprets ``z`` as AMSL.
+              ``pyMAVLinCS`` automatically converts relative altitudes to AMSL,
+              and preserves ``yaw`` on all vehicle types (``loiter_radius`` and ``ccw`` are ignored by PX4).
         """
         self.logger.debug("Sending DO_REPOSITION..")
         force_guided = kwargs.get('force_guided', False)
@@ -2012,7 +2014,9 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        is_on_ardupilot = bool(self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_on_ardupilot = bool(autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_on_px4 = bool(autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         vtype = self.vehicle_type_int(source_system=target_system)
         is_copter = bool(vtype in self._COPTER_MAV_TYPES)
         is_fixed_wing = bool(vtype in (
@@ -2041,22 +2045,30 @@ class _FlightControl(_System):
                         "use change_heading() or set_gps_pos_target() instead",
                         yaw,
                     )
+        elif is_on_px4:
+            if (loiter_radius is not None and not math.isnan(loiter_radius) and loiter_radius != 0.0) or ccw:
+                self.logger.warning(
+                    "DO_REPOSITION 'loiter_radius' (param3=%s) and 'ccw' (%s) are ignored by PX4; "
+                    "use loiter_here() (MAV_CMD_DO_ORBIT) for parameterized loiter",
+                    loiter_radius, ccw,
+                )
 
         lat_missing = (latitude is None or math.isnan(latitude))
         lon_missing = (longitude is None or math.isnan(longitude))
         alt_missing = (altitude is None or math.isnan(altitude))
+        rel_frames = (
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+        )
+        msl_frames = (
+            mavutil.mavlink.MAV_FRAME_GLOBAL,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
+        )
+        both_zero = (not lat_missing and latitude == 0.0) and (not lon_missing and longitude == 0.0)
+        send_frame = frame
 
         if is_on_ardupilot:
             # ArduPilot rejects NaN altitudes, (0, 0) coordinates, and alt=0 in relative frames
-            rel_frames = (
-                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            )
-            msl_frames = (
-                mavutil.mavlink.MAV_FRAME_GLOBAL,
-                mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
-            )
-            both_zero = (not lat_missing and latitude == 0.0) and (not lon_missing and longitude == 0.0)
             need_lat = lat_missing or both_zero
             need_lon = lon_missing or both_zero
             need_alt = alt_missing or (frame in rel_frames and altitude == 0.0)
@@ -2092,8 +2104,30 @@ class _FlightControl(_System):
             lat_int = int(round(eff_lat * 1e7))
             lon_int = int(round(eff_lon * 1e7))
             alt_float = float(eff_alt)
+        elif is_on_px4:
+            # PX4 COMMAND_INT uses INT32_MAX (2147483647) for "hold current" lat/lon and always expects AMSL z
+            if frame not in rel_frames and frame not in msl_frames:
+                self.logger.error(
+                    "PX4 DO_REPOSITION does not support frame %s; use MAV_FRAME_GLOBAL or MAV_FRAME_GLOBAL_RELATIVE_ALT",
+                    frame,
+                )
+                return False
+
+            lat_int = 2147483647 if (lat_missing or both_zero) else int(round(latitude * 1e7))
+            lon_int = 2147483647 if (lon_missing or both_zero) else int(round(longitude * 1e7))
+            send_frame = mavutil.mavlink.MAV_FRAME_GLOBAL
+
+            if alt_missing or (frame in rel_frames and altitude == 0.0):
+                alt_float = math.nan
+            elif frame in rel_frames:
+                amsl = self._rel_alt_to_amsl(altitude, target_system=target_system, timeout_ack=timeout_ack)
+                if amsl is None:
+                    return False
+                alt_float = amsl
+            else:
+                alt_float = float(altitude)
         else:
-            # PX4 / standard MAVLink: 0 or NaN means "keep current"
+            # Generic MAVLink fallback
             lat_int = 0 if lat_missing else int(round(latitude * 1e7))
             lon_int = 0 if lon_missing else int(round(longitude * 1e7))
             alt_float = math.nan if alt_missing else float(altitude)
@@ -2111,7 +2145,7 @@ class _FlightControl(_System):
 
         # Determine param4: ArduPlane uses param4 for loiter direction (0=CW, 1=CCW),
         # while Copter/PX4 use param4 for Yaw (in radians, or NaN for default)
-        if is_fixed_wing:
+        if is_on_ardupilot and is_fixed_wing:
             param4 = 1.0 if ccw else 0.0
         else:
             param4 = float(yaw) if yaw is not None else math.nan
@@ -2119,17 +2153,17 @@ class _FlightControl(_System):
         self.master.mav.command_int_send(
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-            frame, # coordinate frame
+            send_frame, # coordinate frame
             mavutil.mavlink.MAV_CMD_DO_REPOSITION, # command
             0, # current (unused)
             0, # autocontinue (unused)
             float(speed), # param1: Ground speed in m/s (-1 for default)
             float(flags), # param2: Bitmask (MAV_DO_REPOSITION_FLAGS)
             float(loiter_radius), # param3: Loiter radius in m for Planes (0 for default)
-            param4, # param4: Loiter direction (Plane) or Yaw in rad (Copter/PX4)
-            lat_int, # x: Latitude * 1e7
-            lon_int, # y: Longitude * 1e7
-            alt_float # z: Altitude in meters
+            param4, # param4: Loiter direction (ArduPlane) or Yaw in rad (Copter/PX4)
+            lat_int, # x: Latitude * 1e7 (INT32_MAX on PX4 to hold current)
+            lon_int, # y: Longitude * 1e7 (INT32_MAX on PX4 to hold current)
+            alt_float # z: Altitude in meters (AMSL on PX4)
         )
 
         accepted = self.wait_command_ack(
