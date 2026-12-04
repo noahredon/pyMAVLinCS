@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import os
+import struct
 import time
 import math
 import unicodedata
@@ -85,6 +86,16 @@ class _System(_Core):
             self.logger.error("Rebooting failed")
         return bool(accepted)
 
+    # Integer MAV_PARAM_TYPE wire layouts (little-endian 4-byte union used by PX4)
+    _PX4_INT_PARAM_FORMATS: dict[int, tuple[str, int, int]] = {
+        mavutil.mavlink.MAV_PARAM_TYPE_UINT8:  ("<B3x", 0, 255),
+        mavutil.mavlink.MAV_PARAM_TYPE_INT8:   ("<b3x", -128, 127),
+        mavutil.mavlink.MAV_PARAM_TYPE_UINT16: ("<H2x", 0, 65535),
+        mavutil.mavlink.MAV_PARAM_TYPE_INT16:  ("<h2x", -32768, 32767),
+        mavutil.mavlink.MAV_PARAM_TYPE_UINT32: ("<I", 0, 4294967295),
+        mavutil.mavlink.MAV_PARAM_TYPE_INT32:  ("<i", -2147483648, 2147483647),
+    }
+
     @staticmethod
     def _decode_param_id(param_id: str|bytes) -> str:
         """Decodes a MAVLink ``param_id`` field into a NUL-stripped ASCII string."""
@@ -92,15 +103,93 @@ class _System(_Core):
             return param_id.decode("ascii", errors="ignore").rstrip("\x00")
         return str(param_id).rstrip("\x00")
 
+    def _is_px4_autopilot(self, target_system: int) -> bool:
+        """Returns ``True`` if ``target_system`` is identified as a PX4 autopilot."""
+        return self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4
+
     @staticmethod
-    def _param_values_match(actual: float, expected: float|int, tolerance: float|None = None) -> bool:
+    def _decode_param_value(raw_value: float, param_type: int, byte_union: bool = False) -> float:
+        """Decodes a wire ``PARAM_VALUE.param_value`` float into its numeric value.
+
+        PX4 stores integer parameters in the raw 4 bytes of the IEEE-754 ``float`` field
+        (C byte-union per the MAVLink specification), whereas ArduPilot float-casts all values.
+        """
+        if byte_union and param_type in _System._PX4_INT_PARAM_FORMATS:
+            fmt, _, _ = _System._PX4_INT_PARAM_FORMATS[param_type]
+            return float(struct.unpack(fmt, struct.pack("<f", float(raw_value)))[0])
+        return float(raw_value)
+
+    @staticmethod
+    def _encode_param_value(value: float|int, param_type: int, byte_union: bool = False) -> float:
+        """Encodes a numeric value into the wire ``PARAM_SET.param_value`` float.
+
+        When ``byte_union`` is ``True`` (PX4) and ``param_type`` is an integer ``MAV_PARAM_TYPE``,
+        packs the integer into its exact 4-byte representation reinterpreted as IEEE-754 ``float32``.
+        Raises ``ValueError`` if ``value`` is non-integral or outside the type's integer bounds.
+        """
+        if byte_union and param_type in _System._PX4_INT_PARAM_FORMATS:
+            fmt, min_val, max_val = _System._PX4_INT_PARAM_FORMATS[param_type]
+            if isinstance(value, bool):
+                raise ValueError(f"Boolean value {value!r} is not valid for integer parameter")
+            fval = float(value)
+            if not math.isfinite(fval) or not fval.is_integer():
+                raise ValueError(f"Non-integer value {value!r} for MAV_PARAM_TYPE {param_type}")
+            ival = int(value) if isinstance(value, int) else int(fval)
+            if ival < min_val or ival > max_val:
+                raise ValueError(
+                    f"Value {ival} out of range [{min_val}, {max_val}] for MAV_PARAM_TYPE {param_type}"
+                )
+            return struct.unpack("<f", struct.pack(fmt, ival))[0]
+        return float(value)
+
+    def _record_param_meta(self, param_key: tuple[int, int], msg) -> tuple[str, int]:
+        """Records ``param_count`` and ``param_type`` metadata from a ``PARAM_VALUE`` message."""
+        pcount = int(getattr(msg, "param_count", 0))
+        pid = _System._decode_param_id(msg.param_id)
+        ptype = int(getattr(msg, "param_type", mavutil.mavlink.MAV_PARAM_TYPE_REAL32))
+        with self._link_lock:
+            if pcount > 0:
+                self._param_counts[param_key] = pcount
+            if pid:
+                self._param_types.setdefault(param_key, {})[pid] = ptype
+        return pid, ptype
+
+    def _decode_cached_param(self, param_key: tuple[int, int], name: str, raw_val: float, target_system: int) -> float:
+        """Decodes a single cached wire value from ``master.param_state``."""
+        is_px4 = self._is_px4_autopilot(target_system)
+        with self._link_lock:
+            ptype = self._param_types.get(param_key, {}).get(name, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+        return _System._decode_param_value(raw_val, ptype, byte_union=is_px4)
+
+    def _decode_cached_params(
+        self, param_key: tuple[int, int], raw_params: dict[str, float], target_system: int
+    ) -> dict[str, float]:
+        """Decodes a cached wire parameter dictionary from ``master.param_state``."""
+        is_px4 = self._is_px4_autopilot(target_system)
+        with self._link_lock:
+            types_map = dict(self._param_types.get(param_key, {}))
+        return {
+            name: _System._decode_param_value(
+                val,
+                types_map.get(name, mavutil.mavlink.MAV_PARAM_TYPE_REAL32),
+                byte_union=is_px4,
+            )
+            for name, val in sorted(raw_params.items())
+        }
+
+    @staticmethod
+    def _param_values_match(
+        actual: float,
+        expected: float|int,
+        tolerance: float|None = None,
+        exact_int: bool = False,
+    ) -> bool:
         """Compares a confirmed MAVLink parameter value against an expected value.
 
         When ``tolerance`` is ``None`` (default):
-        - Integers (or whole floats) within the exact IEEE-754 float32 integer range
-          ``[-16777216, 16777216]`` (``±2^24``) require exact equality so bitmasks and
-          large integer parameters (e.g., ``LOG_BITMASK``, ``ARMING_CHECK``) never
-          false-match on a 1-bit difference.
+        - Exact integer parameters (``exact_int=True``, e.g. PX4 ``INT32`` byte-union) or integers
+          (and whole floats) within the IEEE-754 float32 exact integer range ``[-16777216, 16777216]``
+          (``±2^24``) require exact equality so bitmasks and integer parameters never false-match.
         - Other floating-point values use ``math.isclose(..., rel_tol=1e-6, abs_tol=1e-6)``.
 
         When ``tolerance`` is explicitly provided, uses ``math.isclose(..., rel_tol=tolerance, abs_tol=tolerance)``.
@@ -110,7 +199,7 @@ class _System(_Core):
         if tolerance is not None:
             tol = float(tolerance)
             return math.isclose(actual_f, expected_f, rel_tol=tol, abs_tol=tol)
-        if (
+        if exact_int or (
             (isinstance(expected, int) and not isinstance(expected, bool) and abs(expected) <= 16777216)
             or (isinstance(expected, float) and expected.is_integer() and abs(expected) <= 16777216.0)
         ):
@@ -134,7 +223,11 @@ class _System(_Core):
             **max_retries (int): Maximum consecutive retries on timeout. Default: ``3``.
 
         Returns:
-            float: Parameter value, or ``NaN`` if unavailable or timed out.
+            float: Decoded parameter value, or ``NaN`` if unavailable or timed out.
+
+        Note:
+            On PX4, integer parameters (``MAV_PARAM_TYPE_INT32``, etc.) are automatically unpacked
+            into their true numeric value.
         """
         self.logger.debug("Getting parameter %s..", parameter)
         timeout = kwargs.get('timeout', 2.0)
@@ -158,12 +251,13 @@ class _System(_Core):
         pstate = self.master.param_state.get(param_key)
 
         if use_cache and pstate is not None and parameter in pstate.params:
-            return float(pstate.params[parameter])
+            return self._decode_cached_param(param_key, parameter, pstate.params[parameter], target_system)
 
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for parameter %s", parameter)
             return math.nan
 
+        is_px4 = self._is_px4_autopilot(target_system)
         received = {"done": False, "value": math.nan}
 
         def _param_read_hook(_mavfile, msg):
@@ -172,12 +266,9 @@ class _System(_Core):
                 and msg.get_srcSystem() == target_system
                 and msg.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
             ):
-                pcount = int(getattr(msg, "param_count", 0))
-                if pcount > 0:
-                    with self._link_lock:
-                        self._param_counts[param_key] = pcount
-                if _System._decode_param_id(msg.param_id) == parameter:
-                    received["value"] = float(msg.param_value)
+                pid, ptype = self._record_param_meta(param_key, msg)
+                if pid == parameter:
+                    received["value"] = _System._decode_param_value(msg.param_value, ptype, byte_union=is_px4)
                     received["done"] = True
 
         self.master.message_hooks = [*self.master.message_hooks, _param_read_hook]
@@ -285,6 +376,8 @@ class _System(_Core):
             - If the autopilot's ``param_count`` changes (e.g. after toggling an ArduPilot ``*_ENABLE``
               parameter), ``use_cache=True`` detects the mismatch and an in-progress download restarts
               cleanly.
+            - On PX4, integer parameters (``MAV_PARAM_TYPE_INT32``, etc.) are automatically unpacked
+              into their true numeric values.
         """
         self.logger.info("Downloading full parameter table..")
         use_cache = bool(kwargs.get('use_cache', False))
@@ -319,7 +412,7 @@ class _System(_Core):
             and expected_count > 0
             and len(pstate.params) == expected_count
         ):
-            return {name: float(val) for name, val in sorted(pstate.params.items())}
+            return self._decode_cached_params(param_key, pstate.params, target_system)
 
         if timeout == 0:
             self.logger.warning("Zero timeout: not waiting for parameter table")
@@ -327,7 +420,8 @@ class _System(_Core):
 
         # Accumulate received parameters locally via a temporary pymavlink message_hook so
         # a failed or aborted download never clears an existing cached parameter table.
-        state = {"count": 0, "indices": set(), "params": {}, "count_changed": False}
+        is_px4 = self._is_px4_autopilot(target_system)
+        state = {"count": 0, "indices": set(), "params": {}, "raw_params": {}, "count_changed": False}
 
         def _param_hook(_mavfile, msg):
             if (
@@ -337,18 +431,18 @@ class _System(_Core):
             ):
                 pcount = int(msg.param_count)
                 pidx = int(msg.param_index)
-                pid = _System._decode_param_id(msg.param_id)
+                pid, ptype = self._record_param_meta(param_key, msg)
                 if pcount > 0:
-                    with self._link_lock:
-                        self._param_counts[param_key] = pcount
                     if state["count"] > 0 and pcount != state["count"]:
                         state["indices"].clear()
                         state["params"].clear()
+                        state["raw_params"].clear()
                         state["count_changed"] = True
                     state["count"] = pcount
                 if 0 <= pidx < 65535 and (state["count"] == 0 or pidx < state["count"]) and pid:
                     state["indices"].add(pidx)
-                    state["params"][pid] = float(msg.param_value)
+                    state["raw_params"][pid] = float(msg.param_value)
+                    state["params"][pid] = _System._decode_param_value(msg.param_value, ptype, byte_union=is_px4)
 
         self.master.message_hooks = [*self.master.message_hooks, _param_hook]
         try:
@@ -388,7 +482,7 @@ class _System(_Core):
                 if count > 0 and cur_len >= count:
                     if param_key not in self.master.param_state:
                         self.master.param_state[param_key] = mavutil.param_state()
-                    self.master.param_state[param_key].params = dict(state["params"])
+                    self.master.param_state[param_key].params = dict(state["raw_params"])
                     with self._link_lock:
                         self._param_counts[param_key] = count
                     result = {name: float(val) for name, val in sorted(state["params"].items())}
@@ -515,7 +609,7 @@ class _System(_Core):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Exports flight controller parameters to a standard ArduPilot ``.param`` file.
+        """Exports flight controller parameters to a standard ``.param`` file (ArduPilot and PX4).
 
         If ``parameters`` is not provided, automatically downloads the complete parameter table from the flight
         controller via ``get_all_parameters()`` before writing the file.
@@ -548,7 +642,7 @@ class _System(_Core):
         try:
             out_path = Path(filepath)
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            lines = ["# ArduPilot parameters exported by pyMAVLinCS"]
+            lines = ["# Parameters exported by pyMAVLinCS"]
             for name in sorted(params.keys()):
                 val = params[name]
                 if not isinstance(name, str) or not name or len(name) > 16:
@@ -592,8 +686,11 @@ class _System(_Core):
                   ``None`` if the file could not be read or actions are blocked.
 
         Note:
-            When loading 5-column QGroundControl ``.params`` files, column 5 (``MAV_PARAM_TYPE``) is forwarded
-            to ``write_parameter()`` instead of forcing ``MAV_PARAM_TYPE_REAL32``.
+            - When loading 5-column QGroundControl ``.params`` files, column 5 (``MAV_PARAM_TYPE``) is
+              forwarded to ``write_parameter()``.
+            - When loading 2-column ``.param`` / ``.parm`` files, ``param_type=None`` is passed to
+              ``write_parameter()`` so PX4 parameter types (e.g. ``MAV_PARAM_TYPE_INT32``) are
+              automatically resolved while ArduPilot continues to use ``MAV_PARAM_TYPE_REAL32``.
         """
         try:
             parsed, param_types = _System._parse_param_file_with_types(filepath)
@@ -640,7 +737,10 @@ class _System(_Core):
                 cached_params = preloaded
             else:
                 pstate = self.master.param_state.get(param_key)
-                cached_params = pstate.params if pstate is not None else {}
+                cached_params = (
+                    self._decode_cached_params(param_key, pstate.params, target_system)
+                    if pstate is not None else {}
+                )
                 self.logger.warning(
                     "Unable to preload full parameter table for skip_unchanged; falling back to existing cache (%d params)",
                     len(cached_params),
@@ -661,7 +761,7 @@ class _System(_Core):
             ok = self.write_parameter(
                 parameter=name,
                 value=value,
-                param_type=param_types.get(name, mavutil.mavlink.MAV_PARAM_TYPE_REAL32),
+                param_type=param_types.get(name, None),
                 target_system=target_system,
                 timeout_ack=timeout_ack,
                 retry_timeout=retry_timeout,
@@ -677,7 +777,7 @@ class _System(_Core):
     def write_parameter(self,
             parameter: str,
             value: float|int,
-            param_type: int = mavutil.mavlink.MAV_PARAM_TYPE_REAL32,
+            param_type: int|None = None,
             target_system: int|None = None,
             **kwargs
         ) -> bool:
@@ -686,22 +786,27 @@ class _System(_Core):
         Args:
             parameter (str): Parameter name (1 to 16 ASCII characters).
             value (float|int): Desired parameter value.
-            param_type (int): ``MAV_PARAM_TYPE`` parameter type. Default: ``MAV_PARAM_TYPE_REAL32``.
+            param_type (int|None): ``MAV_PARAM_TYPE`` parameter type. When ``None`` (default):
+                uses ``MAV_PARAM_TYPE_REAL32`` on ArduPilot/unknown autopilots, and automatically
+                resolves the parameter's exact type on PX4 (from the local metadata cache or via a
+                prior ``get_parameter()`` read).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float|None): Timeout in seconds while waiting for the confirming ``PARAM_VALUE``. ``0`` skips waiting after sending (returns ``True`` immediately). ``None`` means no overall timeout. Default: ``2.0``.
             **retry_timeout (float): Timeout in seconds before re-sending ``PARAM_SET`` if no ``PARAM_VALUE`` is received. Default: ``0.5``.
             **max_retries (int): Maximum consecutive retries on timeout. Default: ``3``.
-            **tolerance (float|None): Relative/absolute tolerance when verifying the confirmed parameter value. ``None`` (default) requires exact equality for integers within the IEEE-754 float32 exact integer range ``[-16777216, 16777216]`` (e.g. bitmasks like ``LOG_BITMASK`` / ``ARMING_CHECK``) and uses ``1e-6`` for non-integer floats.
+            **tolerance (float|None): Relative/absolute tolerance when verifying the confirmed parameter value. ``None`` (default) requires exact equality for PX4 integer parameters and for integers within the IEEE-754 float32 exact integer range ``[-16777216, 16777216]`` (e.g. bitmasks like ``LOG_BITMASK`` / ``ARMING_CHECK``), and uses ``1e-6`` for non-integer floats.
 
         Returns:
             bool: ``True`` if the parameter was set and confirmed (or sent when ``timeout_ack=0``), ``False`` otherwise.
 
         Note:
-            Confirmation listens via a temporary ``PARAM_VALUE`` message hook scoped to ``target_system`` and
-            ``MAV_COMP_ID_AUTOPILOT1``, leaving the cached parameter table untouched if the write times out or
-            is sent with ``timeout_ack=0``.
+            - On PX4, integer parameters (``MAV_PARAM_TYPE_INT32``, etc.) are automatically packed
+              and unpacked using the 4-byte union representation required by PX4.
+            - Confirmation listens via a temporary ``PARAM_VALUE`` message hook scoped to
+              ``target_system`` and ``MAV_COMP_ID_AUTOPILOT1``, leaving the cached parameter table
+              untouched if the write times out or is sent with ``timeout_ack=0``.
         """
-        # Note: some parameters require a reboot to take effect (check Mission Planner when changing them manually)
+        # Note: some parameters require a reboot to take effect (check Mission Planner / QGC when changing them manually)
         self.logger.debug("Writing parameter %s = %s..", parameter, value)
         timeout_ack = kwargs.get('timeout_ack', 2.0)
         retry_timeout = float(kwargs.get('retry_timeout', 0.5))
@@ -729,18 +834,55 @@ class _System(_Core):
         if target_system is None:
             target_system = self.master.target_system
 
+        param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        is_px4 = self._is_px4_autopilot(target_system)
+
+        if param_type is None:
+            if is_px4:
+                with self._link_lock:
+                    resolved_type = self._param_types.get(param_key, {}).get(parameter)
+                if resolved_type is None and timeout_ack != 0:
+                    self.get_parameter(
+                        parameter=parameter,
+                        use_cache=False,
+                        target_system=target_system,
+                        timeout=timeout_ack,
+                        retry_timeout=retry_timeout,
+                        max_retries=max_retries,
+                    )
+                    with self._link_lock:
+                        resolved_type = self._param_types.get(param_key, {}).get(parameter)
+                if resolved_type is None:
+                    if timeout_ack == 0:
+                        self.logger.warning(
+                            "Unknown PX4 parameter type for %s with timeout_ack=0; defaulting to MAV_PARAM_TYPE_REAL32",
+                            parameter,
+                        )
+                        resolved_type = mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+                    else:
+                        self.logger.error("Unable to resolve PX4 parameter type for %s", parameter)
+                        return False
+                param_type = resolved_type
+            else:
+                param_type = mavutil.mavlink.MAV_PARAM_TYPE_REAL32
+
+        try:
+            wire_value = _System._encode_param_value(value, param_type, byte_union=is_px4)
+        except ValueError as exc:
+            self.logger.error("Invalid parameter value for %s: %s", parameter, exc)
+            return False
+
         if timeout_ack == 0:
             self.master.mav.param_set_send(
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                 parameter.encode("ascii"), # param_id
-                float(value), # param_value
+                wire_value, # param_value
                 param_type # param_type
             )
             self.logger.info("Parameter request sent (no confirmation wait)")
             return True
 
-        param_key = (target_system, mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
         confirmed = {"received": False, "value": math.nan}
 
         def _param_set_hook(_mavfile, msg):
@@ -749,12 +891,9 @@ class _System(_Core):
                 and msg.get_srcSystem() == target_system
                 and msg.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
             ):
-                pcount = int(getattr(msg, "param_count", 0))
-                if pcount > 0:
-                    with self._link_lock:
-                        self._param_counts[param_key] = pcount
-                if _System._decode_param_id(msg.param_id) == parameter:
-                    confirmed["value"] = float(msg.param_value)
+                pid, ptype = self._record_param_meta(param_key, msg)
+                if pid == parameter:
+                    confirmed["value"] = _System._decode_param_value(msg.param_value, ptype, byte_union=is_px4)
                     confirmed["received"] = True
 
         self.master.message_hooks = [*self.master.message_hooks, _param_set_hook]
@@ -765,10 +904,11 @@ class _System(_Core):
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                 parameter.encode("ascii"), # param_id
-                float(value), # param_value
+                wire_value, # param_value
                 param_type # param_type
             )
 
+            exact_int = is_px4 and param_type in _System._PX4_INT_PARAM_FORMATS
             retries = 0
             while True:
                 if self.mission_ended:
@@ -777,7 +917,9 @@ class _System(_Core):
 
                 if confirmed["received"]:
                     confirmed_val = confirmed["value"]
-                    if _System._param_values_match(confirmed_val, value, tolerance=tolerance):
+                    if _System._param_values_match(
+                        confirmed_val, value, tolerance=tolerance, exact_int=exact_int
+                    ):
                         self.logger.info("Parameter %s set to %s", parameter, confirmed_val)
                         return True
                     self.logger.error(
@@ -809,7 +951,7 @@ class _System(_Core):
                         target_system,
                         mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
                         parameter.encode("ascii"),
-                        float(value),
+                        wire_value,
                         param_type
                     )
 

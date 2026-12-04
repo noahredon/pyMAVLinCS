@@ -4297,3 +4297,158 @@ def test_safety_guards_and_invalid_inputs(drone):
     assert drone.wait_mission_ack(timeout=1) is None
     assert drone.wait_mission_item_reached(1, timeout=1) is None
     assert drone.recv_match(type="HEARTBEAT", blocking=True, timeout=1) is None
+
+
+def test_px4_parameters_byte_union_offline(tmp_path):
+    """Tests PX4 byte-union INT32/integer parameter decoding, encoding, auto-type resolution, cache, and file I/O."""
+    import struct
+
+    # 1. Pure codec roundtrip across all MAVLink integer parameter types (including NaN-bit-pattern -1)
+    for ptype, samples in (
+        (mavutil.mavlink.MAV_PARAM_TYPE_UINT8, (0, 1, 255)),
+        (mavutil.mavlink.MAV_PARAM_TYPE_INT8, (-128, -1, 0, 127)),
+        (mavutil.mavlink.MAV_PARAM_TYPE_UINT16, (0, 1000, 65535)),
+        (mavutil.mavlink.MAV_PARAM_TYPE_INT16, (-32768, -1, 0, 32767)),
+        (mavutil.mavlink.MAV_PARAM_TYPE_UINT32, (0, 10040, 4294967295)),
+        (mavutil.mavlink.MAV_PARAM_TYPE_INT32, (-2147483648, -1, 0, 1, 10040, 305419896, 2147483647)),
+    ):
+        for val in samples:
+            wire = MAVLinCS._encode_param_value(val, ptype, byte_union=True)
+            assert MAVLinCS._decode_param_value(wire, ptype, byte_union=True) == float(val)
+
+    # Reject non-integers, booleans, and out-of-range values for byte-union integer types
+    for bad_val in (1.5, True, 2**31, -(2**31) - 1):
+        with pytest.raises(ValueError):
+            MAVLinCS._encode_param_value(bad_val, mavutil.mavlink.MAV_PARAM_TYPE_INT32, byte_union=True)
+
+    # 2. Full simulated PX4 autopilot enforcing strict param_type + 4-byte union storage
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        # Inject a PX4 HEARTBEAT so autopilot_int() == MAV_AUTOPILOT_PX4
+        hb_pkt = px4.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR,
+            mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+            0,
+            mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(px4)
+        hb_msg = mav.master.mav.parse_char(hb_pkt)
+        assert hb_msg is not None
+        mav._recv_msg_callback(hb_msg)
+        mav.master.post_message(hb_msg)
+        assert mav.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_PX4
+
+        # Simulated PX4 parameter store: [name, value, param_type]
+        param_store = [
+            ["SYS_AUTOSTART", 10040, mavutil.mavlink.MAV_PARAM_TYPE_INT32],
+            ["COM_DISARM_PRFLT", -1, mavutil.mavlink.MAV_PARAM_TYPE_INT32],
+            ["MIS_YAWMODE", 1, mavutil.mavlink.MAV_PARAM_TYPE_INT32],
+            ["MIS_TAKEOFF_ALT", 12.5, mavutil.mavlink.MAV_PARAM_TYPE_REAL32],
+        ]
+        by_name = {entry[0]: idx for idx, entry in enumerate(param_store)}
+        received_sets = []
+
+        def pack_px4(val, ptype):
+            if ptype == mavutil.mavlink.MAV_PARAM_TYPE_INT32:
+                return struct.unpack("<f", struct.pack("<i", int(val)))[0]
+            return float(val)
+
+        def unpack_px4(wire_f, ptype):
+            if ptype == mavutil.mavlink.MAV_PARAM_TYPE_INT32:
+                return struct.unpack("<i", struct.pack("<f", wire_f))[0]
+            return float(wire_f)
+
+        def emit_param(idx):
+            name, val, ptype = param_store[idx]
+            pkt = px4.param_value_encode(
+                name.encode("ascii"), pack_px4(val, ptype), ptype, len(param_store), idx
+            ).pack(px4)
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav._recv_msg_callback(msg)
+            mav.master.post_message(msg)
+
+        def on_send(m):
+            mtype = m.get_type()
+            if mtype == "PARAM_REQUEST_READ":
+                pid = m.param_id.decode("ascii", errors="ignore").rstrip("\x00") if isinstance(m.param_id, bytes) else str(m.param_id).rstrip("\x00")
+                if pid in by_name:
+                    emit_param(by_name[pid])
+                elif 0 <= m.param_index < len(param_store):
+                    emit_param(m.param_index)
+            elif mtype == "PARAM_REQUEST_LIST":
+                for idx in range(len(param_store)):
+                    emit_param(idx)
+            elif mtype == "PARAM_SET":
+                pid = m.param_id.decode("ascii", errors="ignore").rstrip("\x00") if isinstance(m.param_id, bytes) else str(m.param_id).rstrip("\x00")
+                received_sets.append((pid, m.param_value, m.param_type))
+                if pid in by_name:
+                    idx = by_name[pid]
+                    expected_type = param_store[idx][2]
+                    if m.param_type == expected_type:
+                        param_store[idx][1] = unpack_px4(m.param_value, expected_type)
+                    # PX4 always replies with the stored value (unchanged on type mismatch)
+                    emit_param(idx)
+
+        mav.set_additional_send_callback(on_send)
+
+        # Read INT32 (positive & negative -1 whose wire float is NaN) and REAL32
+        assert mav.get_parameter("SYS_AUTOSTART", timeout=1.0) == 10040.0
+        assert mav.get_parameter("COM_DISARM_PRFLT", timeout=1.0) == -1.0
+        assert math.isclose(mav.get_parameter("MIS_TAKEOFF_ALT", timeout=1.0), 12.5, rel_tol=1e-6)
+
+        # Cached reads return the exact decoded values (no double-decoding!)
+        assert mav.get_parameter("SYS_AUTOSTART", use_cache=True) == 10040.0
+        assert mav.get_parameter("COM_DISARM_PRFLT", use_cache=True) == -1.0
+
+        # write_parameter() with param_type=None auto-resolves uncached INT32 via prior read
+        assert mav.write_parameter("MIS_YAWMODE", 3, timeout_ack=1.0) is True
+        assert param_store[by_name["MIS_YAWMODE"]][1] == 3
+        assert received_sets[-1][2] == mavutil.mavlink.MAV_PARAM_TYPE_INT32
+        assert struct.unpack("<i", struct.pack("<f", received_sets[-1][1]))[0] == 3
+
+        # write_parameter() with explicit INT32 writes byte-union (never float bits 0x3f800000!)
+        assert mav.write_parameter("MIS_YAWMODE", 2, param_type=mavutil.mavlink.MAV_PARAM_TYPE_INT32, timeout_ack=1.0) is True
+        assert param_store[by_name["MIS_YAWMODE"]][1] == 2
+
+        # Fractional float or out-of-range int rejected locally before sending
+        prev_sets = len(received_sets)
+        assert mav.write_parameter("MIS_YAWMODE", 2.5, timeout_ack=1.0) is False
+        assert mav.write_parameter("MIS_YAWMODE", 2**31, timeout_ack=1.0) is False
+        assert len(received_sets) == prev_sets
+
+        # get_all_parameters() + cached reuse return true decoded values
+        all_params = mav.get_all_parameters(timeout=2.0)
+        assert all_params == {
+            "COM_DISARM_PRFLT": -1.0,
+            "MIS_TAKEOFF_ALT": 12.5,
+            "MIS_YAWMODE": 2.0,
+            "SYS_AUTOSTART": 10040.0,
+        }
+        assert mav.get_all_parameters(use_cache=True, timeout=0) == all_params
+
+        # export_parameters() + load_parameters() roundtrip (2-col .param and 5-col QGC .params)
+        out_param = tmp_path / "px4_export.param"
+        assert mav.export_parameters(out_param, use_cache=True) is True
+        parsed = mav.load_parameters(out_param, apply=False)
+        assert parsed == all_params
+
+        qgc_file = tmp_path / "px4_update.params"
+        qgc_file.write_text(
+            "1\t1\tMIS_YAWMODE\t0\t6\n"
+            "1\t1\tCOM_DISARM_PRFLT\t-1\t6\n"
+            "MIS_TAKEOFF_ALT,20.0\n",
+            encoding="utf-8",
+        )
+        received_sets.clear()
+        applied = mav.load_parameters(qgc_file, apply=True, skip_unchanged=True, timeout_ack=1.0)
+        assert applied is not None and len(applied) == 3
+        # COM_DISARM_PRFLT (-1) was unchanged and skipped; MIS_YAWMODE (0) and MIS_TAKEOFF_ALT (20.0) were written
+        assert {entry[0] for entry in received_sets} == {"MIS_YAWMODE", "MIS_TAKEOFF_ALT"}
+        assert param_store[by_name["MIS_YAWMODE"]][1] == 0
+        assert math.isclose(param_store[by_name["MIS_TAKEOFF_ALT"]][1], 20.0, rel_tol=1e-6)
+    finally:
+        mav.close()

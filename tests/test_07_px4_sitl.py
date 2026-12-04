@@ -167,3 +167,49 @@ def test_px4_arm_and_disarm(px4_drone):
     assert px4_drone.disarm(timeout_ack=3, timeout_disarming=5) is True
     assert px4_drone.motors_disarmed() is True
     assert px4_drone.motors_armed() is False
+
+
+def test_px4_parameters_int32_and_float(px4_drone, tmp_path):
+    """Verifies PX4 INT32 (byte-union) and FLOAT parameter read, write, cache, and file export/load on live SITL."""
+    # 1. Read INT32 parameter (SYS_AUTOSTART must decode to 10040, not ~1.407e-41)
+    autostart = px4_drone.get_parameter("SYS_AUTOSTART", timeout=3.0)
+    assert autostart == 10040.0
+    assert px4_drone.get_parameter("SYS_AUTOSTART", use_cache=True) == 10040.0
+
+    # 2. Read FLOAT parameter
+    takeoff_alt = px4_drone.get_parameter("MIS_TAKEOFF_ALT", timeout=3.0)
+    assert not math.isnan(takeoff_alt) and takeoff_alt > 0.0
+
+    # 3. Write INT32 parameter with param_type=None (auto-resolved) and restore original value
+    orig_dll_act = px4_drone.get_parameter("NAV_DLL_ACT", timeout=3.0)
+    assert not math.isnan(orig_dll_act)
+    new_dll_act = 1 if int(orig_dll_act) != 1 else 0
+    try:
+        assert px4_drone.write_parameter("NAV_DLL_ACT", new_dll_act, timeout_ack=3.0) is True
+        assert px4_drone.get_parameter("NAV_DLL_ACT", use_cache=False, timeout=3.0) == float(new_dll_act)
+    finally:
+        assert px4_drone.write_parameter("NAV_DLL_ACT", int(orig_dll_act), timeout_ack=3.0) is True
+
+    # 4. Write FLOAT parameter and restore original value
+    new_alt = takeoff_alt + 1.5
+    try:
+        assert px4_drone.write_parameter("MIS_TAKEOFF_ALT", new_alt, timeout_ack=3.0) is True
+        assert math.isclose(
+            px4_drone.get_parameter("MIS_TAKEOFF_ALT", use_cache=False, timeout=3.0),
+            new_alt,
+            rel_tol=1e-5,
+        )
+    finally:
+        assert px4_drone.write_parameter("MIS_TAKEOFF_ALT", takeoff_alt, timeout_ack=3.0) is True
+
+    # 5. Download full parameter table, verify decoded INT32/FLOAT values, and export/parse roundtrip
+    all_params = px4_drone.get_all_parameters(timeout=20.0)
+    assert all_params is not None and len(all_params) > 100
+    assert all_params["SYS_AUTOSTART"] == 10040.0
+    assert math.isclose(all_params["MIS_TAKEOFF_ALT"], takeoff_alt, rel_tol=1e-5)
+
+    out_file = tmp_path / "px4_sitl_dump.param"
+    assert px4_drone.export_parameters(out_file, parameters=all_params) is True
+    loaded = px4_drone.load_parameters(out_file, apply=False)
+    assert loaded is not None
+    assert loaded["SYS_AUTOSTART"] == 10040.0

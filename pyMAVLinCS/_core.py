@@ -200,6 +200,7 @@ class _Core:
         self._vehicle_heartbeats: dict[int, object] = {}
         self._gimbal_attitudes: dict[tuple[int, int], object] = {}
         self._param_counts: dict[tuple[int, int], int] = {}
+        self._param_types: dict[tuple[int, int], dict[str, int]] = {}
         self._lost_systems: set[int] = set()
         self._connection_lost_callback: Callable|None = None
         self._connection_restored_callback: Callable|None = None
@@ -388,6 +389,7 @@ class _Core:
                 self._vehicle_heartbeats.clear()
                 self._gimbal_attitudes.clear()
                 self._param_counts.clear()
+                self._param_types.clear()
                 self._lost_systems.clear()
             self.master.first_byte = False
             self.master.mav.set_callback(self._recv_msg_callback)
@@ -504,6 +506,7 @@ class _Core:
             self._vehicle_heartbeats.clear()
             self._gimbal_attitudes.clear()
             self._param_counts.clear()
+            self._param_types.clear()
             self._lost_systems.clear()
         
         # Close master MAVLink connection
@@ -953,10 +956,20 @@ class _Core:
                 with self._link_lock:
                     self._gimbal_attitudes[(sysid, dev_id)] = m
             elif m.get_type() == "PARAM_VALUE":
+                key = (m.get_srcSystem(), m.get_srcComponent())
                 pcount = int(getattr(m, "param_count", 0))
-                if pcount > 0:
-                    with self._link_lock:
-                        self._param_counts[(m.get_srcSystem(), m.get_srcComponent())] = pcount
+                raw_id = getattr(m, "param_id", "")
+                pid = (
+                    raw_id.decode("ascii", errors="ignore").rstrip("\x00")
+                    if isinstance(raw_id, bytes)
+                    else str(raw_id).rstrip("\x00")
+                )
+                ptype = int(getattr(m, "param_type", mavutil.mavlink.MAV_PARAM_TYPE_REAL32))
+                with self._link_lock:
+                    if pcount > 0:
+                        self._param_counts[key] = pcount
+                    if pid:
+                        self._param_types.setdefault(key, {})[pid] = ptype
             if self._additional_recv_msg_callback is not None:
                 self._additional_recv_msg_callback(m)
         except Exception:
