@@ -137,6 +137,14 @@ class _Missions(_FlightControl):
                 return wp._replace(frame=mavutil.mavlink.MAV_FRAME_MISSION)
         return wp
 
+    _PX4_SUPPORTED_MISSION_FRAMES = frozenset((
+        mavutil.mavlink.MAV_FRAME_GLOBAL,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+        mavutil.mavlink.MAV_FRAME_MISSION,
+    ))
+
     def send_waypoint(self,
             waypoint_index: int,
             frame: int = mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
@@ -149,7 +157,8 @@ class _Missions(_FlightControl):
             y: float = 0.0,
             z: float = 0.0,
             target_system: int|None = None,
-            mission_type: int = mavutil.mavlink.MAV_MISSION_TYPE_MISSION
+            mission_type: int = mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+            current: int = 0
         ) -> bool:
         """Sends a single ``MISSION_ITEM_INT`` (waypoint, geofence, or rally item).
 
@@ -166,6 +175,9 @@ class _Missions(_FlightControl):
             z (float): Altitude in meters (relative or absolute, depending on ``frame``), or ``param7`` for non-location commands.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             mission_type (int): ``MAV_MISSION_TYPE``. Default: ``MAV_MISSION_TYPE_MISSION``.
+            current (int): ``1`` if this item is the current/active mission item, ``0`` otherwise.
+                Use ``0`` on ArduPilot and ``1`` on ``seq=0`` for PX4 missions so PX4 resets the
+                active mission index. Default: ``0``.
 
         Returns:
             bool: ``True`` if the item was sent, ``False`` otherwise.
@@ -183,6 +195,7 @@ class _Missions(_FlightControl):
 
         if target_system is None:
             target_system = self.master.target_system
+        is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         if command in self._LOCATION_MISSION_COMMANDS:
             if frame in self._GLOBAL_MISSION_FRAMES:
                 x = x * 1e7
@@ -190,7 +203,11 @@ class _Missions(_FlightControl):
             elif frame in self._LOCAL_MISSION_FRAMES:
                 x = x * 1e4
                 y = y * 1e4
-        is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        elif is_px4 and command == mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR:
+            if not math.isnan(x):
+                x = x * 1e7
+            if not math.isnan(y):
+                y = y * 1e7
         nan_int = 2147483647 if is_px4 else 0
         x_int = nan_int if math.isnan(x) else int(round(x))
         y_int = nan_int if math.isnan(y) else int(round(y))
@@ -200,7 +217,7 @@ class _Missions(_FlightControl):
             waypoint_index, # seq
             frame, # frame
             command, # command
-            0, # current
+            int(current), # current
             1, # autocontinue
             param1, # param1
             param2, # param2
@@ -346,7 +363,10 @@ class _Missions(_FlightControl):
               automatically converted to 0-based sequence indexing when uploading to PX4.
             - On **PX4**, non-spatial mission commands (e.g., ``NAV_RETURN_TO_LAUNCH``, ``DO_CHANGE_SPEED``,
               ``DO_JUMP``, ``DO_LAND_START``, ``DO_VTOL_TRANSITION``, camera/gimbal items) are automatically
-              normalized to ``MAV_FRAME_MISSION`` as required by PX4's mission parser.
+              normalized to ``MAV_FRAME_MISSION`` as required by PX4's mission parser, ``seq=0`` is marked
+              ``current=1`` for missions so PX4 resets the active item index, ``MAV_FRAME_GLOBAL_TERRAIN_ALT*``
+              and local frames are rejected early, and ``MAV_CMD_DO_JUMP`` must target an earlier item with a
+              finite repeat count in ``[0, 65535]``.
         """
         self.logger.info("Uploading mission..")
         timeout = kwargs.get('timeout', 15.0)
@@ -430,7 +450,13 @@ class _Missions(_FlightControl):
                 return False
 
             last_wp = normalized_wps[-1]
-            if not (math.isfinite(last_wp.x) and math.isfinite(last_wp.y) and math.isfinite(last_wp.z)):
+            allow_nan_xy = (last_wp.command == mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR)
+            xy_valid = (
+                (not math.isinf(last_wp.x) and not math.isinf(last_wp.y))
+                if allow_nan_xy
+                else (math.isfinite(last_wp.x) and math.isfinite(last_wp.y))
+            )
+            if not (xy_valid and math.isfinite(last_wp.z)):
                 self.logger.error("Waypoint #%s has non-finite coordinates (x=%s, y=%s, z=%s)", idx, last_wp.x, last_wp.y, last_wp.z)
                 return False
             if any(math.isinf(p) for p in (last_wp.param1, last_wp.param2, last_wp.param3, last_wp.param4)):
@@ -439,6 +465,8 @@ class _Missions(_FlightControl):
 
         if target_system is None:
             target_system = self.master.target_system
+
+        is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
 
         # Build wire-level item list according to autopilot HOME seq-0 convention
         wire_wps: list[mavtypes.MissionItem] = list(normalized_wps)
@@ -465,7 +493,6 @@ class _Missions(_FlightControl):
                 ))
             else:
                 # PX4 uses 0-based sequence numbers without a seq 0 HOME slot: shift 1-based DO_JUMP targets by -1
-                is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
                 wire_wps = [
                     wp._replace(param1=max(0.0, wp.param1 - 1.0))
                     if wp.command == mavutil.mavlink.MAV_CMD_DO_JUMP and wp.param1 >= 1.0
@@ -474,6 +501,35 @@ class _Missions(_FlightControl):
                 ]
                 if is_px4:
                     wire_wps = [self._normalize_px4_mission_item(wp) for wp in wire_wps]
+
+        if is_px4:
+            for seq_idx, wp in enumerate(wire_wps):
+                if wp.frame not in self._PX4_SUPPORTED_MISSION_FRAMES:
+                    self.logger.error(
+                        "PX4 does not support mission frame %s at item #%s "
+                        "(use MAV_FRAME_GLOBAL*, MAV_FRAME_GLOBAL_RELATIVE_ALT*, or MAV_FRAME_MISSION)",
+                        wp.frame, seq_idx,
+                    )
+                    return False
+                if wp.command == mavutil.mavlink.MAV_CMD_DO_JUMP:
+                    if not (math.isfinite(wp.param1) and 0.0 <= wp.param1 < seq_idx):
+                        self.logger.error(
+                            "PX4 DO_JUMP at seq %s must target an earlier item (0 <= target < %s; got %s)",
+                            seq_idx, seq_idx, wp.param1,
+                        )
+                        return False
+                    if not (math.isfinite(wp.param2) and 0.0 <= wp.param2 <= 65535.0):
+                        self.logger.error(
+                            "PX4 DO_JUMP at seq %s repeat count param2=%s must be in [0, 65535] (infinite -1 unsupported)",
+                            seq_idx, wp.param2,
+                        )
+                        return False
+                elif wp.command == mavutil.mavlink.MAV_CMD_DO_SET_ROI_LOCATION and math.isfinite(wp.param1) and wp.param1 != 0.0:
+                    self.logger.warning(
+                        "PX4 mission DO_SET_ROI_LOCATION at seq %s forbids non-zero param1=%s; normalizing to 0.0",
+                        seq_idx, wp.param1,
+                    )
+                    wire_wps[seq_idx] = wp._replace(param1=0.0)
 
         start_time = time.monotonic()
 
@@ -550,7 +606,8 @@ class _Missions(_FlightControl):
                         y=wp.y,
                         z=wp.z,
                         target_system=target_system,
-                        mission_type=mission_type
+                        mission_type=mission_type,
+                        current=1 if (is_px4 and mission_type == mavutil.mavlink.MAV_MISSION_TYPE_MISSION and last_requested_seq == 0) else 0,
                     ):
                         return False
                 continue
@@ -587,7 +644,8 @@ class _Missions(_FlightControl):
                     y=wp.y,
                     z=wp.z,
                     target_system=target_system,
-                    mission_type=mission_type
+                    mission_type=mission_type,
+                    current=1 if (is_px4 and mission_type == mavutil.mavlink.MAV_MISSION_TYPE_MISSION and seq == 0) else 0,
                 ):
                     return False
 
@@ -765,6 +823,13 @@ class _Missions(_FlightControl):
                     elif m.frame in self._LOCAL_MISSION_FRAMES:
                         x_val /= 1e4
                         y_val /= 1e4
+                elif (
+                    msg_type == "MISSION_ITEM_INT"
+                    and int(m.command) == mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR
+                    and self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4
+                ):
+                    x_val = math.nan if int(m.x) == 2147483647 else (x_val / 1e7)
+                    y_val = math.nan if int(m.y) == 2147483647 else (y_val / 1e7)
 
                 received_item = mavtypes.MissionItem(
                     command=int(m.command),
@@ -871,6 +936,7 @@ class _Missions(_FlightControl):
 
         Note:
             - All rally points must use a global coordinate frame.
+            - On **PX4**, ``MAV_FRAME_GLOBAL_TERRAIN_ALT*`` is not supported and ``dataman`` stores at most **32** rally points.
             - To remove all rally points, call ``clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_RALLY)``.
         """
         if not rally_points:
@@ -935,6 +1001,14 @@ class _Missions(_FlightControl):
                 return False
             normalized.append(wp)
 
+        eff_target = self.master.target_system if (target_system is None and self.master is not None) else target_system
+        if (
+            eff_target is not None
+            and self.autopilot_int(source_system=eff_target) == mavutil.mavlink.MAV_AUTOPILOT_PX4
+            and len(normalized) > 32
+        ):
+            self.logger.warning("PX4 dataman supports at most 32 rally points (uploading %s)", len(normalized))
+
         return self.upload_mission(
             waypoints=normalized,
             clear_existing=clear_existing,
@@ -998,6 +1072,9 @@ class _Missions(_FlightControl):
             - Before uploading, ``upload_geofence()`` validates ArduPilot's structural rules: each polygon must
               consist of ``param1`` contiguous vertices of the same command and vertex count (``[3, 255]``), and
               at most one ``MAV_CMD_NAV_FENCE_RETURN_POINT`` is allowed.
+            - On **PX4**, polygon and circle fence items reject non-zero ``z`` (``MAV_MISSION_INVALID_PARAM7``;
+              automatically normalized to ``0.0`` with a warning), ``MAV_FRAME_GLOBAL_TERRAIN_ALT*`` is unsupported,
+              and ``dataman`` stores at most **64** geofence items.
             - To remove all geofence items, call ``clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_FENCE)``.
         """
         if not fence_items:
@@ -1030,6 +1107,11 @@ class _Missions(_FlightControl):
         )
 
         normalized: list[mavtypes.MissionItem] = []
+        eff_target = self.master.target_system if (target_system is None and self.master is not None) else target_system
+        is_px4 = bool(
+            eff_target is not None
+            and self.autopilot_int(source_system=eff_target) == mavutil.mavlink.MAV_AUTOPILOT_PX4
+        )
         expecting_poly_cmd: int|None = None
         remaining_vertices: int = 0
         expected_poly_size: int = 0
@@ -1138,6 +1220,13 @@ class _Missions(_FlightControl):
                     return False
                 seen_return_point = True
 
+            if is_px4 and wp.command != mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT and wp.z != 0.0:
+                self.logger.warning(
+                    "PX4 geofence rejects non-zero z=%s at item #%s (MAV_MISSION_INVALID_PARAM7); forcing z=0.0",
+                    wp.z, idx,
+                )
+                wp = wp._replace(z=0.0)
+
             normalized.append(wp)
 
         if remaining_vertices != 0:
@@ -1146,6 +1235,9 @@ class _Missions(_FlightControl):
                 remaining_vertices, expecting_poly_cmd,
             )
             return False
+
+        if is_px4 and len(normalized) > 64:
+            self.logger.warning("PX4 dataman supports at most 64 geofence items (uploading %s)", len(normalized))
 
         return self.upload_mission(
             waypoints=normalized,

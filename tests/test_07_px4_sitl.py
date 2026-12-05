@@ -734,3 +734,38 @@ def test_px4_do_follow_live(px4_drone):
         if px4_drone.motors_armed():
             px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_mission_current_geofence_and_rally_live(px4_drone):
+    """Verifies PX4 mission upload sets current_seq=0, scales DO_SET_ACTUATOR x/y, and accepts normalized geofence & rally."""
+    from pyMAVLinCS.mavtypes import MissionItem
+
+    gps = px4_drone.position_gps()
+    wp1_lat, wp1_lon = px4_drone.cartesian_to_geographic_point(gps.lat, gps.lon, 20.0, 0.0)
+    mission = [
+        MissionItem(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, gps.lat, gps.lon, 10.0, param4=math.nan),
+        MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, wp1_lat, wp1_lon, 10.0, param4=math.nan),
+        MissionItem(mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR, x=0.25, y=math.nan, z=0.0, frame=mavutil.mavlink.MAV_FRAME_MISSION, param1=0.5, param2=math.nan, param3=math.nan, param4=math.nan),
+        MissionItem(mavutil.mavlink.MAV_CMD_DO_JUMP, 0.0, 0.0, 0.0, param1=2.0, param2=1.0),
+    ]
+    fence = [
+        MissionItem(mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION, gps.lat, gps.lon, 50.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_INT, param1=250.0),
+    ]
+    rally = [(gps.lat, gps.lon, 15.0)]
+
+    try:
+        assert px4_drone.upload_mission(mission, timeout=10.0) is True
+        time.sleep(0.5)
+        assert px4_drone.current_waypoint_seq() == 0
+
+        downloaded = px4_drone.download_mission(timeout=10.0)
+        assert downloaded is not None and len(downloaded) == 4
+        assert math.isclose(downloaded[2].x, 0.25, abs_tol=1e-4)
+        assert math.isnan(downloaded[2].y)
+
+        assert px4_drone.upload_geofence(fence, timeout=10.0) is True
+        assert px4_drone.upload_rally_points(rally, timeout=10.0) is True
+    finally:
+        px4_drone.clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_MISSION, timeout=5.0)
+        px4_drone.clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_FENCE, timeout=5.0)
+        px4_drone.clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_RALLY, timeout=5.0)

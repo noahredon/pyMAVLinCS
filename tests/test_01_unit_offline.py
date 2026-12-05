@@ -6147,3 +6147,114 @@ def test_px4_do_follow_mc_and_fw_rejection_offline():
         assert mode_cmds == []
     finally:
         mav.close()
+
+
+def test_px4_mission_fence_rally_strict_rules_offline(caplog):
+    """Tests PX4 strict mission/geofence/rally rules: seq0 current=1, TERRAIN/DO_JUMP checks, fence z=0, DO_SET_ACTUATOR 1e7, dataman warnings."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        received = []
+        state = {"count": 0, "mtype": 0}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            t = m.get_type()
+            if t == "MISSION_CLEAR_ALL":
+                inject(ap.mission_ack_encode(
+                    mav.master.source_system, mav.master.source_component,
+                    mavutil.mavlink.MAV_MISSION_ACCEPTED, m.mission_type,
+                ).pack(ap))
+            elif t == "MISSION_COUNT":
+                received.clear()
+                state["count"] = m.count
+                state["mtype"] = m.mission_type
+                inject(ap.mission_request_int_encode(
+                    mav.master.source_system, mav.master.source_component, 0, m.mission_type,
+                ).pack(ap))
+            elif t == "MISSION_ITEM_INT":
+                received.append(m)
+                if m.seq + 1 < state["count"]:
+                    inject(ap.mission_request_int_encode(
+                        mav.master.source_system, mav.master.source_component, m.seq + 1, state["mtype"],
+                    ).pack(ap))
+                else:
+                    inject(ap.mission_ack_encode(
+                        mav.master.source_system, mav.master.source_component,
+                        mavutil.mavlink.MAV_MISSION_ACCEPTED, state["mtype"],
+                    ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, (4 << 16) | (3 << 24), mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+
+        # 1. Mission on PX4: seq 0 gets current=1, seq >= 1 gets current=0; DO_SET_ACTUATOR scales x/y by 1e7; ROI_LOCATION param1->0
+        mission = [
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 47.39, 8.54, 15.0),
+            MissionItem(mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR, x=0.5, y=math.nan, z=0.0, frame=mavutil.mavlink.MAV_FRAME_MISSION, param1=0.25),
+            MissionItem(mavutil.mavlink.MAV_CMD_DO_SET_ROI_LOCATION, 47.40, 8.55, 10.0, param1=1.0),
+            MissionItem(mavutil.mavlink.MAV_CMD_DO_JUMP, 0.0, 0.0, 0.0, param1=1.0, param2=2.0),  # 1-based -> wire 0 (< seq 3)
+        ]
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.upload_mission(mission, timeout=3.0) is True
+        assert [m.current for m in received] == [1, 0, 0, 0]
+        assert received[1].x == 5_000_000 and received[1].y == 2147483647
+        assert received[2].param1 == 0.0 and "DO_SET_ROI_LOCATION" in caplog.text
+        assert received[3].param1 == 0.0 and received[3].param2 == 2.0
+
+        # 2. PX4 rejects TERRAIN_ALT, LOCAL_NED, forward DO_JUMP, and infinite DO_JUMP (param2=-1) early
+        assert mav.upload_mission([MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 47.39, 8.54, 15.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT)], timeout=3.0) is False
+        assert mav.upload_mission([MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1.0, 2.0, -5.0, frame=mavutil.mavlink.MAV_FRAME_LOCAL_NED)], timeout=3.0) is False
+        assert mav.upload_mission([
+            MissionItem(mavutil.mavlink.MAV_CMD_DO_JUMP, 0.0, 0.0, 0.0, param1=2.0, param2=1.0),  # forward jump
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 47.39, 8.54, 15.0),
+        ], timeout=3.0) is False
+        assert mav.upload_mission([
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 47.39, 8.54, 15.0),
+            MissionItem(mavutil.mavlink.MAV_CMD_DO_JUMP, 0.0, 0.0, 0.0, param1=1.0, param2=-1.0),  # infinite jump
+        ], timeout=3.0) is False
+
+        # 3. Geofence on PX4 forces z=0.0 on circle/polygon (keeps z on RETURN_POINT), sets current=0, warns > 64 items
+        fence = [
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION, 47.39, 8.54, 120.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_INT, param1=200.0),
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT, 47.39, 8.54, 50.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT),
+        ]
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.upload_geofence(fence, timeout=3.0) is True
+        assert received[0].z == 0.0 and received[0].current == 0
+        assert received[1].z == 50.0
+        assert "MAV_MISSION_INVALID_PARAM7" in caplog.text
+
+        # Rally > 32 items warns on PX4
+        rally = [(47.39, 8.54, 30.0)] * 33
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.upload_rally_points(rally, timeout=5.0) is True
+        assert "at most 32 rally points" in caplog.text
+
+        # 4. ArduPilot keeps TERRAIN_ALT, infinite DO_JUMP, and non-zero fence z untouched (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        assert mav.upload_mission([
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 47.39, 8.54, 15.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT),
+            MissionItem(mavutil.mavlink.MAV_CMD_DO_JUMP, 0.0, 0.0, 0.0, param1=1.0, param2=-1.0),
+        ], timeout=3.0) is True
+        assert received[0].current == 0
+        assert mav.upload_geofence([
+            MissionItem(mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION, 47.39, 8.54, 120.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_INT, param1=200.0),
+        ], timeout=3.0) is True
+        assert received[0].z == 120.0
+    finally:
+        mav.close()
