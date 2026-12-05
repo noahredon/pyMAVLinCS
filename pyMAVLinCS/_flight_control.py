@@ -1379,6 +1379,17 @@ class _FlightControl(_System):
         """Returns True if ``val`` is a finite int/float (excluding bool)."""
         return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val)
 
+    def _log_px4_offboard_hint(self, target_system: int) -> None:
+        """Logs a debug hint when sending an OFFBOARD setpoint to PX4 outside ``OFFBOARD`` mode."""
+        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            cur_mode = self.mode(source_system=target_system)
+            if cur_mode not in ("OFFBOARD", "UNKNOWN"):
+                self.logger.debug(
+                    "PX4 setpoint sent outside OFFBOARD mode (current: %s); "
+                    "stream setpoints continuously at >= 2 Hz before and during OFFBOARD mode",
+                    cur_mode,
+                )
+
     def set_gps_pos_target(self,
             latitude: float,
             longitude: float,
@@ -1403,6 +1414,10 @@ class _FlightControl(_System):
             - **ArduPlane / QuadPlane**: Because ArduPlane's ``SET_POSITION_TARGET_GLOBAL_INT`` handler ignores
               ``lat_int``/``lon_int`` (altitude only), this method automatically delegates to ``do_reposition()``
               (``MAV_CMD_DO_REPOSITION`` in ``MAV_FRAME_GLOBAL_RELATIVE_ALT``). ``yaw`` is ignored on ArduPlane.
+            - **PX4**: Requires ``OFFBOARD`` mode and continuous setpoint streaming at ``>= 2 Hz``
+              (``COM_OF_LOSS_T = 0.5 s``) **before** calling ``set_mode("OFFBOARD")`` and throughout
+              ``OFFBOARD`` flight. Because ``MAV_FRAME_GLOBAL_RELATIVE_ALT_INT`` is sent, PX4 also requires a
+              valid ``HOME_POSITION`` altitude (otherwise PX4 drops the message without enabling offboard control).
         """
         self.logger.debug("Setting GPS position target..")
         if self.mission_ended:
@@ -1457,6 +1472,7 @@ class _FlightControl(_System):
         else:
             yaw_val = float(yaw)
 
+        self._log_px4_offboard_hint(target_system)
         self.master.mav.set_position_target_global_int_send(
             self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             target_system, # target_system
@@ -1496,6 +1512,9 @@ class _FlightControl(_System):
             - Set ``yaw`` to ``None`` or ``NaN`` if no specific heading is required.
             - **ArduPlane / QuadPlane**: Not supported; returns ``False``.
               Use ``set_gps_pos_target()`` or ``do_reposition()`` instead.
+            - **PX4**: Requires ``OFFBOARD`` mode and continuous setpoint streaming at ``>= 2 Hz``
+              (``COM_OF_LOSS_T = 0.5 s``) **before** calling ``set_mode("OFFBOARD")`` and throughout
+              ``OFFBOARD`` flight.
         """
         self.logger.debug("Setting local position target..")
         if self.mission_ended:
@@ -1546,6 +1565,7 @@ class _FlightControl(_System):
         else:
             yaw_val = float(yaw)
 
+        self._log_px4_offboard_hint(target_system)
         self.master.mav.set_position_target_local_ned_send(
             self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             target_system, # target_system
@@ -1583,6 +1603,9 @@ class _FlightControl(_System):
             - Set ``yaw`` to ``None`` or ``NaN`` if no specific heading is required.
             - **ArduPlane / QuadPlane**: Not supported; returns ``False``.
               Use ``change_speed()`` instead.
+            - **PX4**: Requires ``OFFBOARD`` mode and continuous setpoint streaming at ``>= 2 Hz``
+              (``COM_OF_LOSS_T = 0.5 s``) **before** calling ``set_mode("OFFBOARD")`` and throughout
+              ``OFFBOARD`` flight.
         """
         self.logger.debug("Setting speed..")
         if self.mission_ended:
@@ -1632,6 +1655,7 @@ class _FlightControl(_System):
         else:
             yaw_val = float(yaw)
 
+        self._log_px4_offboard_hint(target_system)
         self.master.mav.set_position_target_local_ned_send(
             self.time_boot_ms & 0xFFFFFFFF, # time_boot_ms
             target_system, # target_system

@@ -6258,3 +6258,59 @@ def test_px4_mission_fence_rally_strict_rules_offline(caplog):
         assert received[0].z == 120.0
     finally:
         mav.close()
+
+
+def test_px4_offboard_setpoint_debug_hint_offline(caplog):
+    """Tests PX4 OFFBOARD debug hint on set_gps_pos_target(), set_local_pos_target(), and set_speed()."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_px4_hb(main_mode: int, sub_mode: int = 0):
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(ap.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(ap))
+
+        # 1. PX4 in LOITER (outside OFFBOARD): all 3 setpoint methods log DEBUG hint
+        push_px4_hb(4, 3)  # LOITER
+        for call in (
+            lambda: mav.set_gps_pos_target(47.39, 8.54, 10.0),
+            lambda: mav.set_local_pos_target(1.0, 2.0, -5.0),
+            lambda: mav.set_speed(1.0, 0.0, 0.0),
+        ):
+            caplog.clear()
+            with caplog.at_level("DEBUG", logger=mav.logger.name):
+                assert call() is True
+            assert "outside OFFBOARD mode" in caplog.text and ">= 2 Hz" in caplog.text
+
+        # 2. PX4 in OFFBOARD (main=6, sub=0): no outside-OFFBOARD hint
+        push_px4_hb(6, 0)  # OFFBOARD
+        caplog.clear()
+        with caplog.at_level("DEBUG", logger=mav.logger.name):
+            assert mav.set_gps_pos_target(47.39, 8.54, 10.0) is True
+            assert mav.set_local_pos_target(1.0, 2.0, -5.0) is True
+            assert mav.set_speed(1.0, 0.0, 0.0) is True
+        assert "outside OFFBOARD mode" not in caplog.text
+
+        # 3. ArduPilot: never logs PX4 OFFBOARD hint (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 4, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        caplog.clear()
+        with caplog.at_level("DEBUG", logger=mav.logger.name):
+            assert mav.set_gps_pos_target(47.39, 8.54, 10.0) is True
+            assert mav.set_local_pos_target(1.0, 2.0, -5.0) is True
+            assert mav.set_speed(1.0, 0.0, 0.0) is True
+        assert "OFFBOARD" not in caplog.text
+    finally:
+        mav.close()
