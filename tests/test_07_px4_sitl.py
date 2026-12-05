@@ -550,3 +550,31 @@ def test_px4_send_landing_target_accepted_live(px4_drone):
         assert not any("unsupported" in t.lower() and "landing target" in t.lower() for t in received_texts)
     finally:
         px4_drone.set_statustext_callback(None)
+
+
+def test_px4_timesync_and_odometry_live(px4_drone):
+    """Verifies TimesyncHandler latency and monotonic timestamp alignment for vision/odometry on PX4 SITL."""
+    deadline = time.monotonic() + 5.0
+    lat_ms = math.nan
+    while time.monotonic() < deadline:
+        assert px4_drone.send_timesync() is True
+        time.sleep(0.25)
+        lat_ms = px4_drone.get_latence_ms_with_sysidcompid((px4_drone.master.target_system, 1))
+        if not math.isnan(lat_ms):
+            break
+    assert not math.isnan(lat_ms) and 0.0 <= lat_ms < 500.0
+
+    sent_ts = {}
+    prev_cb = px4_drone._additional_send_callback
+    px4_drone.set_additional_send_callback(
+        lambda m: sent_ts.__setitem__(m.get_type(), getattr(m, "time_usec", getattr(m, "usec", None)))
+    )
+    try:
+        mono_before = px4_drone.timesync_handler._ts1 // 1000
+        assert px4_drone.send_odometry(x=0.0, y=0.0, z=0.0, q=[1.0, 0.0, 0.0, 0.0]) is True
+        assert px4_drone.send_vision_position_estimate(0.0, 0.0, 0.0) is True
+        mono_after = px4_drone.timesync_handler._ts1 // 1000
+        assert mono_before <= sent_ts["ODOMETRY"] <= mono_after
+        assert mono_before <= sent_ts["VISION_POSITION_ESTIMATE"] <= mono_after
+    finally:
+        px4_drone.set_additional_send_callback(prev_cb)

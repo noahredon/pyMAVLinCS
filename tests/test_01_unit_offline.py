@@ -5226,3 +5226,58 @@ def test_px4_send_landing_target_frame_offline(caplog):
         assert math.isclose(sent[0].distance, 5.0, abs_tol=1e-4)
     finally:
         mav.close()
+
+
+def test_px4_sensor_timestamp_matches_timesync_clock_offline():
+    """Tests that PX4 vision/odometry/landing timestamps use monotonic_ns()//1000 matching TimesyncHandler, while ArduPilot keeps epoch time_usec."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = {}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        mav.set_additional_send_callback(lambda m: sent.__setitem__(m.get_type(), m))
+
+        # 1. PX4: all 3 sensor messages use monotonic_ns() // 1000 aligned with TimesyncHandler._ts1 // 1000
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        mono_before = mav.timesync_handler._ts1 // 1000
+        mav.send_landing_target(0.0, 0.0, 0.0)
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0) is True
+        assert mav.send_odometry(x=0.0, y=0.0, z=0.0) is True
+        mono_after = mav.timesync_handler._ts1 // 1000
+
+        for mtype in ("LANDING_TARGET", "VISION_POSITION_ESTIMATE", "ODOMETRY"):
+            ts = getattr(sent[mtype], "time_usec", getattr(sent[mtype], "usec", None))
+            assert mono_before <= ts <= mono_after, f"{mtype} ts={ts} not in monotonic range [{mono_before}, {mono_after}]"
+
+        # Explicit time_usec still overrides default on PX4
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0, time_usec=123456) is True
+        assert sent["VISION_POSITION_ESTIMATE"].usec == 123456
+        assert mav.send_odometry(x=0.0, y=0.0, z=0.0, time_usec=654321) is True
+        assert sent["ODOMETRY"].time_usec == 654321
+
+        # 2. ArduPilot: keeps UNIX epoch self.time_usec unchanged (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        epoch_before = int(time.time() * 1e6) - 10_000
+        mav.send_landing_target(1.0, 0.0, 0.0)
+        assert mav.send_vision_position_estimate(0.0, 0.0, 0.0) is True
+        assert mav.send_odometry(x=0.0, y=0.0, z=0.0) is True
+        epoch_after = int(time.time() * 1e6) + 10_000
+
+        for mtype in ("LANDING_TARGET", "VISION_POSITION_ESTIMATE", "ODOMETRY"):
+            ts = getattr(sent[mtype], "time_usec", getattr(sent[mtype], "usec", None))
+            assert epoch_before <= ts <= epoch_after
+    finally:
+        mav.close()

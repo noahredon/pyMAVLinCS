@@ -3439,7 +3439,7 @@ class _FlightControl(_System):
                 )
             distance_m = 0.0
         self.master.mav.landing_target_send(
-            self.time_usec, # time_usec
+            self._default_sensor_time_usec(), # time_usec
             0, # target_num
             frame, # frame
             0,0, # angle_x, angle_y (ignored)
@@ -3451,6 +3451,17 @@ class _FlightControl(_System):
             1 # position_valid
         )
         self.logger.debug("Landing Target sent")
+
+    def _default_sensor_time_usec(self) -> int:
+        """Returns the default microsecond timestamp for external vision/odometry/landing messages.
+
+        Uses ``time.monotonic_ns() // 1000`` on PX4 to match the clock base sent in ``TIMESYNC``
+        replies (required by PX4's ``_mavlink_timesync.sync_stamp()``), and ``self.time_usec``
+        (UNIX epoch) on ArduPilot/other autopilots.
+        """
+        if self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            return time.monotonic_ns() // 1000
+        return self.time_usec
 
     @staticmethod
     def _normalize_covariance_21(cov: list[float]|tuple[float, ...]|None) -> list[float]:
@@ -3497,7 +3508,7 @@ class _FlightControl(_System):
 
                 Default: ``None``.
             reset_counter (int): Estimate reset counter (``0``-``255``), incremented whenever the VIO/SLAM estimator resets. Default: ``0``.
-            **time_usec (int|None): Timestamp in microseconds since UNIX epoch or system boot. Defaults to ``self.time_usec``.
+            **time_usec (int|None): Timestamp in microseconds since UNIX epoch or system boot. Defaults to ``time.monotonic_ns() // 1000`` on PX4 (matching ``TIMESYNC``) and ``self.time_usec`` on ArduPilot.
 
         Returns:
             bool: ``True`` if the ``VISION_POSITION_ESTIMATE`` message was sent, ``False`` otherwise.
@@ -3525,7 +3536,7 @@ class _FlightControl(_System):
             self.logger.error("Invalid reset_counter: %s (must be an int in [0, 255])", reset_counter)
             return False
         if time_usec is None:
-            ts = self.time_usec
+            ts = self._default_sensor_time_usec()
         elif isinstance(time_usec, bool) or not isinstance(time_usec, int) or time_usec < 0:
             self.logger.error("Invalid time_usec: %s (must be a non-negative int)", time_usec)
             return False
@@ -3596,7 +3607,7 @@ class _FlightControl(_System):
             reset_counter (int): Estimate reset counter (``0``-``255``), incremented on estimator reset. Default: ``0``.
             estimator_type (int): ``MAV_ESTIMATOR_TYPE`` indicating the odometry source. Default: ``MAV_ESTIMATOR_TYPE_VIO``.
             quality (int): Odometry quality metric: ``-1`` (failed), ``0`` (unknown), or ``1``-``100`` (worst to best). Default: ``0``.
-            **time_usec (int|None): Timestamp in microseconds since UNIX epoch or system boot. Defaults to ``self.time_usec``.
+            **time_usec (int|None): Timestamp in microseconds since UNIX epoch or system boot. Defaults to ``time.monotonic_ns() // 1000`` on PX4 (matching ``TIMESYNC``) and ``self.time_usec`` on ArduPilot.
 
         Returns:
             bool: ``True`` if the ``ODOMETRY`` message was sent, ``False`` otherwise.
@@ -3661,7 +3672,7 @@ class _FlightControl(_System):
             self.logger.error("Invalid quality: %s (must be an int in [-1, 100])", quality)
             return False
         if time_usec is None:
-            ts = self.time_usec
+            ts = self._default_sensor_time_usec()
         elif isinstance(time_usec, bool) or not isinstance(time_usec, int) or time_usec < 0:
             self.logger.error("Invalid time_usec: %s (must be a non-negative int)", time_usec)
             return False
