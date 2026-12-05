@@ -5177,3 +5177,52 @@ def test_px4_plan_null_nan_and_send_waypoint_nan_offline(tmp_path):
         assert all(getattr(received[3], f"param{i}") == 0.0 for i in range(1, 5))  # RTL
     finally:
         mav.close()
+
+
+def test_px4_send_landing_target_frame_offline(caplog):
+    """Tests send_landing_target() auto-frame resolution (LOCAL_NED on PX4, BODY_FRD on ArduPilot) and PX4 frame warning."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        mav.set_additional_send_callback(lambda m: sent.append(m) if m.get_type() == "LANDING_TARGET" else None)
+
+        # 1. PX4 default frame -> MAV_FRAME_LOCAL_NED (no warning)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            mav.send_landing_target(1.0, 2.0, 0.0)
+        assert len(sent) == 1
+        assert sent[0].frame == mavutil.mavlink.MAV_FRAME_LOCAL_NED
+        assert sent[0].position_valid == 1
+        assert "MAV_FRAME_LOCAL_NED" not in caplog.text
+
+        # 2. PX4 explicit unsupported frame (BODY_FRD) logs warning
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            mav.send_landing_target(1.0, 2.0, 3.0, frame=mavutil.mavlink.MAV_FRAME_BODY_FRD)
+        assert "MAV_FRAME_LOCAL_NED" in caplog.text
+
+        # 3. ArduPilot default frame -> still MAV_FRAME_BODY_FRD with distance_m (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        sent.clear()
+        mav.send_landing_target(3.0, 4.0, 0.0)
+        assert len(sent) == 1
+        assert sent[0].frame == mavutil.mavlink.MAV_FRAME_BODY_FRD
+        assert math.isclose(sent[0].distance, 5.0, abs_tol=1e-4)
+    finally:
+        mav.close()

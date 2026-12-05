@@ -3379,19 +3379,23 @@ class _FlightControl(_System):
             x: float,
             y: float,
             z: float,
-            frame: int = mavutil.mavlink.MAV_FRAME_BODY_FRD
+            frame: int|None = None
         ):
-        """Sends a precision landing target observation via ``LANDING_TARGET``.
+        """Sends a precision landing target observation via ``LANDING_TARGET`` (``position_valid=1``).
 
         Args:
-            x (float): Front (``+``) / Back (``-``) offset in meters (in ``frame``).
-            y (float): Right (``+``) / Left (``-``) offset in meters (in ``frame``).
-            z (float): Down (``+``) / Up (``-``) offset in meters (in ``frame``).
-            frame (int): ``MAV_FRAME`` coordinate frame. Default: ``MAV_FRAME_BODY_FRD`` (ArduPilot accepts ``MAV_FRAME_BODY_FRD`` and ``MAV_FRAME_LOCAL_FRD``).
+            x (float): X coordinate in meters (in ``frame``: Front ``+`` / Back ``-`` in ``BODY_FRD``; North in ``LOCAL_NED``).
+            y (float): Y coordinate in meters (in ``frame``: Right ``+`` / Left ``-`` in ``BODY_FRD``; East in ``LOCAL_NED``).
+            z (float): Z coordinate in meters (in ``frame``: Down ``+`` / Up ``-``).
+            frame (int|None): ``MAV_FRAME`` coordinate frame. When ``None`` (default), automatically selects
+                ``MAV_FRAME_LOCAL_NED`` on PX4 and ``MAV_FRAME_BODY_FRD`` on ArduPilot/other autopilots.
 
         Note:
-            - On **ArduPilot**, passing ``(0, 0, 0)`` logs a warning and skips sending
+            - On **ArduPilot**, ``MAV_FRAME_BODY_FRD`` (default) and ``MAV_FRAME_LOCAL_FRD`` are supported
+              (relative offset from the vehicle); passing ``(0, 0, 0)`` logs a warning and skips sending
               because ArduPilot silently drops zero-distance observations.
+            - On **PX4**, ``LANDING_TARGET`` with ``position_valid=1`` only supports ``MAV_FRAME_LOCAL_NED``
+              (absolute target position in the local EKF origin frame; any other frame is dropped by PX4).
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send a landing target")
@@ -3408,7 +3412,13 @@ class _FlightControl(_System):
                 return
 
         self.logger.debug("Sending landing target..")
-        is_ardupilot = (self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        autopilot = self.autopilot_int()
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+
+        if frame is None:
+            frame = mavutil.mavlink.MAV_FRAME_LOCAL_NED if is_px4 else mavutil.mavlink.MAV_FRAME_BODY_FRD
+
         if is_ardupilot:
             if frame not in (mavutil.mavlink.MAV_FRAME_BODY_FRD, mavutil.mavlink.MAV_FRAME_LOCAL_FRD):
                 self.logger.warning(
@@ -3422,6 +3432,11 @@ class _FlightControl(_System):
                 )
                 return
         else:
+            if is_px4 and frame != mavutil.mavlink.MAV_FRAME_LOCAL_NED:
+                self.logger.warning(
+                    "PX4 LANDING_TARGET with position_valid=1 only supports MAV_FRAME_LOCAL_NED (got frame=%s)",
+                    frame,
+                )
             distance_m = 0.0
         self.master.mav.landing_target_send(
             self.time_usec, # time_usec

@@ -538,3 +538,15 @@ def test_px4_upload_plan_file_with_null_yaw_live(px4_drone, tmp_path):
         assert math.isnan(downloaded[1].param4)
     finally:
         px4_drone.clear_waypoints(timeout=5.0)
+
+
+def test_px4_send_landing_target_accepted_live(px4_drone):
+    """Verifies send_landing_target() defaults to MAV_FRAME_LOCAL_NED on PX4 SITL without unsupported-frame STATUSTEXT."""
+    received_texts = []
+    px4_drone.set_statustext_callback(lambda st: received_texts.append(st.text))
+    try:
+        px4_drone.send_landing_target(0.0, 0.0, 0.0)
+        time.sleep(0.5)
+        assert not any("unsupported" in t.lower() and "landing target" in t.lower() for t in received_texts)
+    finally:
+        px4_drone.set_statustext_callback(None)
