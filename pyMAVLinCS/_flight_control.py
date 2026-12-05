@@ -977,10 +977,14 @@ class _FlightControl(_System):
             bool: ``True`` if the vehicle was armed, ``False`` otherwise.
 
         Note:
-            On **ArduPilot**, if the vehicle is in an initialization mode (``INITIALISING`` / ``INITIALIZING`` /
-            ``PREFLIGHT`` / ``CALIBRATION``), arming is refused unless ``force=True``. If the current mode does not
-            allow arming for the detected vehicle class (Copter, Plane/QuadPlane, Rover/Boat, or Sub), ``arm()``
-            automatically switches to ``GUIDED`` before sending the arm command.
+            - On **ArduPilot**, if the vehicle is in an initialization mode (``INITIALISING`` / ``INITIALIZING`` /
+              ``PREFLIGHT`` / ``CALIBRATION``), arming is refused unless ``force=True``. If the current mode does not
+              allow arming for the detected vehicle class (Copter, Plane/QuadPlane, Rover/Boat, or Sub), ``arm()``
+              automatically switches to ``GUIDED`` before sending the arm command.
+            - On **PX4**, if the vehicle is in a mode that prevents arming (``RTL``, ``LAND``, ``PRECLAND``,
+              ``FOLLOWME``, ``ORBIT``, ``DESCEND``, or ``TERMINATION``), ``arm()`` automatically switches to ``LOITER``
+              (Hold) before sending the arm command. Note that PX4 ignores ``force=True`` for external
+              MAVLink arm commands and still enforces preflight checks.
         """
         self.logger.info("Arming..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1002,7 +1006,8 @@ class _FlightControl(_System):
             self.logger.info("Vehicle already armed: arming process stopped")
             return True
 
-        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
+        autopilot = self.autopilot_int(source_system=target_system)
+        if autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
             # Check current flight mode
             custom_mode = self.mode(source_system=target_system)
             if not force and custom_mode in ("INITIALIZING", "INITIALISING", "PREFLIGHT", "CALIBRATION"):
@@ -1034,8 +1039,25 @@ class _FlightControl(_System):
                 if not force and not mod_changed:
                     self.logger.critical("Not the right mode, impossible to arm")
                     return False
+        elif autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            if force:
+                self.logger.warning(
+                    "PX4 ignores force=True (param2=21196) on external MAVLink arm commands and still enforces preflight checks"
+                )
+            px4_non_armable_modes = ("RTL", "LAND", "PRECLAND", "FOLLOWME", "ORBIT", "DESCEND", "TERMINATION")
+            current_mode = self.mode(source_system=target_system)
+            if current_mode in px4_non_armable_modes:
+                self.logger.warning("Mode %s not armable on PX4: switching to LOITER before arming", current_mode)
+                mod_changed = self.set_mode(
+                    mode="LOITER",
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                )
+                if not mod_changed:
+                    self.logger.critical("Unable to leave non-armable PX4 mode %s, impossible to arm", current_mode)
+                    return False
         else:
-            self.logger.info("Mode check before arming not implemented outside ArduPilot")
+            self.logger.info("Mode check before arming not implemented for autopilot %s", autopilot)
 
         # Send arming request
         self.master.mav.command_long_send(

@@ -5455,3 +5455,77 @@ def test_px4_mode_mapping_decode_and_high_latency2_offline():
         assert mav.custom_sub_mode() == 1
     finally:
         mav.close()
+
+
+def test_px4_arm_non_armable_modes_and_force_warning_offline(caplog):
+    """Tests PX4 arm(): auto-switch to LOITER from non-armable modes (LAND/RTL/DESCEND/ORBIT) and force=True warning."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent_cmds = []
+        allow_mode_switch = {"ok": True}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(main_mode: int, sub_mode: int, armed: bool):
+            base = mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (
+                mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED if armed else 0
+            )
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(px4.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                base, custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent_cmds.append(m.command)
+                if m.command == mavutil.mavlink.MAV_CMD_DO_SET_MODE:
+                    res = mavutil.mavlink.MAV_RESULT_ACCEPTED if allow_mode_switch["ok"] else mavutil.mavlink.MAV_RESULT_DENIED
+                    inject(px4.command_ack_encode(
+                        m.command, res, 0, 0, mav.master.source_system, mav.master.source_component,
+                    ).pack(px4))
+                    if allow_mode_switch["ok"]:
+                        push_hb(int(m.param2), int(m.param3), armed=False)
+                elif m.command == mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
+                    inject(px4.command_ack_encode(
+                        m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                        mav.master.source_system, mav.master.source_component,
+                    ).pack(px4))
+                    push_hb(4, 3, armed=True)
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. Non-armable PX4 modes (LAND, RTL, DESCEND, ORBIT) automatically switch to LOITER before arming
+        for main_m, sub_m in ((4, 6), (4, 5), (4, 20), (3, 1)):
+            push_hb(main_m, sub_m, armed=False)
+            sent_cmds.clear()
+            assert mav.arm(timeout_ack=1.0, timeout_arming=1.0) is True
+            assert sent_cmds == [mavutil.mavlink.MAV_CMD_DO_SET_MODE, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM]
+
+        # 2. Already in LOITER -> arms directly without redundant DO_SET_MODE
+        push_hb(4, 3, armed=False)
+        sent_cmds.clear()
+        assert mav.arm(timeout_ack=1.0, timeout_arming=1.0) is True
+        assert sent_cmds == [mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM]
+
+        # 3. force=True logs explicit warning on PX4
+        push_hb(4, 3, armed=False)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.arm(force=True, timeout_ack=1.0, timeout_arming=1.0) is True
+        assert "PX4 ignores force=True" in caplog.text
+
+        # 4. If leaving non-armable mode fails (e.g. TERMINATION), arm() aborts before sending ARM
+        allow_mode_switch["ok"] = False
+        push_hb(10, 0, armed=False)
+        sent_cmds.clear()
+        assert mav.arm(timeout_ack=1.0, timeout_arming=1.0) is False
+        assert sent_cmds == [mavutil.mavlink.MAV_CMD_DO_SET_MODE]
+    finally:
+        mav.close()
