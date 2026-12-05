@@ -5529,3 +5529,51 @@ def test_px4_arm_non_armable_modes_and_force_warning_offline(caplog):
         assert sent_cmds == [mavutil.mavlink.MAV_CMD_DO_SET_MODE]
     finally:
         mav.close()
+
+
+def test_px4_wind_cov_fallback_offline():
+    """Tests wind() fallback to MAVLink common WIND_COV (PX4) and priority of ArduPilot WIND."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        # Before any wind message -> all NaN
+        w0 = mav.wind()
+        assert math.isnan(w0.direction) and math.isnan(w0.speed) and math.isnan(w0.speed_z)
+
+        # WIND_COV cardinal directions (coming-from convention matching ArduPilot WIND)
+        cases = [
+            (-5.0, 0.0, 0.0, 0.0, 5.0),      # from North (blowing South)
+            (0.0, -4.0, 0.0, 90.0, 4.0),     # from East (blowing West)
+            (3.0, 0.0, 0.0, 180.0, 3.0),     # from South (blowing North)
+            (0.0, 6.0, -0.5, 270.0, 6.0),    # from West (blowing East)
+            (0.0, 0.0, 0.0, 0.0, 0.0),       # calm wind
+        ]
+        for wx, wy, wz, exp_dir, exp_spd in cases:
+            inject(ap.wind_cov_encode(1000, wx, wy, wz, 0.1, 0.1, 100.0, 0.1, 0.1).pack(ap))
+            w = mav.wind()
+            assert math.isclose(w.direction, exp_dir, abs_tol=1e-4)
+            assert math.isclose(w.speed, exp_spd, abs_tol=1e-4)
+            assert math.isclose(w.speed_z, wz, abs_tol=1e-4)
+
+        # NaN wind_x/wind_y produces NaN direction & speed
+        inject(ap.wind_cov_encode(2000, math.nan, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0).pack(ap))
+        w_nan = mav.wind()
+        assert math.isnan(w_nan.direction) and math.isnan(w_nan.speed)
+
+        # ArduPilot WIND takes priority over WIND_COV when both are present
+        inject(ap.wind_cov_encode(3000, 0.0, -10.0, 0.0, 0.1, 0.1, 100.0, 0.1, 0.1).pack(ap))
+        inject(ap.wind_encode(225.0, 7.5, 0.25).pack(ap))
+        w_ap = mav.wind()
+        assert math.isclose(w_ap.direction, 225.0, abs_tol=1e-4)
+        assert math.isclose(w_ap.speed, 7.5, abs_tol=1e-4)
+        assert math.isclose(w_ap.speed_z, 0.25, abs_tol=1e-4)
+    finally:
+        mav.close()

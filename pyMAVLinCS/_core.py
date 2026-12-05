@@ -1360,7 +1360,7 @@ class _Core:
         return math.nan
 
     def wind(self, source_system: int|None = None) -> mavtypes.Wind:
-        """Returns the wind estimate from the ArduPilot ``WIND`` message.
+        """Returns the wind estimate from ``WIND`` (ArduPilot) or ``WIND_COV`` (PX4 / MAVLink common).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
@@ -1372,7 +1372,9 @@ class _Core:
                 - speed_z (float): Vertical wind speed in m/s.
 
         Note:
-            - All returned values are ``NaN`` if no ``WIND`` message has been received.
+            - Prefers ArduPilot's ``WIND`` message when available, and falls back to ``WIND_COV`` (PX4)
+              converting ``(wind_x, wind_y)`` (North/East m/s) to speed and coming-from direction.
+            - All returned values are ``NaN`` if neither ``WIND`` nor ``WIND_COV`` has been received.
         """
         m = self.get_msg(
             msg_type="WIND",
@@ -1384,6 +1386,25 @@ class _Core:
                 direction=(raw_dir % 360.0) if not math.isnan(raw_dir) else math.nan,
                 speed=float(m.speed),
                 speed_z=float(m.speed_z)
+            )
+        m_cov = self.get_msg(
+            msg_type="WIND_COV",
+            source_system=source_system
+        )
+        if m_cov:
+            wx = float(m_cov.wind_x)
+            wy = float(m_cov.wind_y)
+            wz = float(m_cov.wind_z)
+            if math.isnan(wx) or math.isnan(wy):
+                speed = math.nan
+                direction = math.nan
+            else:
+                speed = math.hypot(wx, wy)
+                direction = 0.0 if speed == 0.0 else (math.degrees(math.atan2(-wy, -wx)) % 360.0)
+            return mavtypes.Wind(
+                direction=direction,
+                speed=speed,
+                speed_z=wz
             )
         return mavtypes.Wind(
             direction=math.nan,
