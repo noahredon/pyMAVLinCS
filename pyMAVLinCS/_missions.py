@@ -101,6 +101,27 @@ class _Missions(_FlightControl):
         mavutil.mavlink.MAV_CMD_CONDITION_DELAY,
     ))
 
+    # ArduPilot AP_Mission::sanity_check_params() commands allowing NaN in param4 (and param3 for NAV_VTOL_LAND)
+    _ARDUPILOT_NAN_PARAM4_COMMANDS = frozenset((
+        mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+        mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM,
+        mavutil.mavlink.MAV_CMD_NAV_LAND,
+        mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+        mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF,
+        mavutil.mavlink.MAV_CMD_NAV_VTOL_LAND,
+    ))
+
+    @classmethod
+    def _sanitize_ardupilot_mission_item(cls, wp: mavtypes.MissionItem) -> mavtypes.MissionItem:
+        """Replaces NaN in param1..4 that ArduPilot's ``AP_Mission::sanity_check_params()`` would reject with ``0.0``."""
+        p1 = 0.0 if math.isnan(wp.param1) else wp.param1
+        p2 = 0.0 if math.isnan(wp.param2) else wp.param2
+        p3 = wp.param3 if (wp.command == mavutil.mavlink.MAV_CMD_NAV_VTOL_LAND or not math.isnan(wp.param3)) else 0.0
+        p4 = wp.param4 if (wp.command in cls._ARDUPILOT_NAN_PARAM4_COMMANDS or not math.isnan(wp.param4)) else 0.0
+        if p1 != wp.param1 or p2 != wp.param2 or p3 != wp.param3 or p4 != wp.param4:
+            return wp._replace(param1=p1, param2=p2, param3=p3, param4=p4)
+        return wp
+
     @classmethod
     def _normalize_px4_mission_item(cls, wp: mavtypes.MissionItem) -> mavtypes.MissionItem:
         """Normalizes a mission item's frame to ``MAV_FRAME_MISSION`` when required by PX4."""
@@ -169,6 +190,10 @@ class _Missions(_FlightControl):
             elif frame in self._LOCAL_MISSION_FRAMES:
                 x = x * 1e4
                 y = y * 1e4
+        is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        nan_int = 2147483647 if is_px4 else 0
+        x_int = nan_int if math.isnan(x) else int(round(x))
+        y_int = nan_int if math.isnan(y) else int(round(y))
         self.master.mav.mission_item_int_send(
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
@@ -181,8 +206,8 @@ class _Missions(_FlightControl):
             param2, # param2
             param3, # param3
             param4, # param4
-            int(round(x)), # x
-            int(round(y)), # y
+            x_int, # x
+            y_int, # y
             z, # z
             mission_type=mission_type
         )
@@ -419,6 +444,7 @@ class _Missions(_FlightControl):
         wire_wps: list[mavtypes.MissionItem] = list(normalized_wps)
         if mission_type == mavutil.mavlink.MAV_MISSION_TYPE_MISSION:
             if self._uses_seq0_home(target_system):
+                wire_wps = [self._sanitize_ardupilot_mission_item(wp) for wp in wire_wps]
                 hp_lat, hp_lon, hp_alt = 0.0, 0.0, 0.0
                 if plan_home is not None and math.isfinite(plan_home.latitude_home) and math.isfinite(plan_home.longitude_home):
                     hp_lat = plan_home.latitude_home
@@ -1993,6 +2019,10 @@ class _Missions(_FlightControl):
             - For QGC ``.plan`` files, ``SimpleItem`` entries, ``fwLandingPattern`` / ``vtolLandingPattern`` landing
               patterns, and ``ComplexItem`` entries embedding expanded ``Items`` (or ``TransectStyleComplexItem.Items``)
               are supported; ``MAV_CMD_DO_JUMP`` ``doJumpId`` targets are automatically remapped to 1-based item indices.
+            - For QGC ``.plan`` ``SimpleItem`` entries, JSON ``null`` values in ``params[0..3]`` are preserved as
+              ``NaN`` (so PX4 keeps default yaw/parameters instead of locking heading to ``0° North``); when
+              uploading to ArduPilot, ``upload_mission()`` automatically converts any ``NaN`` rejected by
+              ArduPilot's ``AP_Mission::sanity_check_params()`` to ``0.0``.
             - For WPL 110 files, Mission Planner's sequence 0 HOME entry is extracted into ``MissionPlan.home_position``,
               and standalone WPL 110 fence or rally files are automatically routed to ``geofence`` or ``rally_points``.
             - Validated against ArduPilot/QGC sample files and offline unit tests, but still needs real-world testing
@@ -2060,7 +2090,10 @@ class _Missions(_FlightControl):
                         raw_params = entry.get("params")
                         if not isinstance(raw_params, list):
                             raise ValueError(f"Invalid 'params' field in SimpleItem: {entry}")
-                        params = [_to_float(raw_params[i]) if i < len(raw_params) else 0.0 for i in range(7)]
+                        params = [
+                            _to_float(raw_params[i], default=math.nan if i < 4 else 0.0) if i < len(raw_params) else 0.0
+                            for i in range(7)
+                        ]
                         frame = int(entry.get("frame", mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT))
                         command = int(entry["command"])
                         waypoints.append(mavtypes.MissionItem(

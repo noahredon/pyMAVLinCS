@@ -5082,3 +5082,98 @@ def test_px4_upload_mission_frame_normalization_offline():
         assert received_items[7].x == int(round(47.39 * 1e7))
     finally:
         mav.close()
+
+
+def test_px4_plan_null_nan_and_send_waypoint_nan_offline(tmp_path):
+    """Tests QGC .plan null->NaN preservation for PX4, ArduPilot NaN sanitization, and NaN x/y handling in send_waypoint()."""
+    import json
+
+    plan_file = tmp_path / "qgc_nulls.plan"
+    plan_file.write_text(json.dumps({
+        "fileType": "Plan",
+        "version": 1,
+        "mission": {
+            "version": 2,
+            "items": [
+                {"type": "SimpleItem", "doJumpId": 1, "command": 22, "frame": 3, "params": [None, 0, 0, None, 47.39, 8.54, 15]},
+                {"type": "SimpleItem", "doJumpId": 2, "command": 16, "frame": 3, "params": [0, 0, 0, None, 47.40, 8.55, 15]},
+                {"type": "SimpleItem", "doJumpId": 3, "command": 20, "frame": 2, "params": [None, None, None, None, None, None, None]},
+            ],
+        },
+        "geoFence": {"version": 1, "polygons": [], "circles": []},
+        "rallyPoints": {"version": 2, "points": []},
+    }), encoding="utf-8")
+
+    # 1. load_mission_file() preserves JSON null in params[0..3] as NaN (no forced 0 deg North yaw!)
+    plan = MAVLinCS.load_mission_file(plan_file)
+    assert math.isnan(plan.waypoints[0].param1) and math.isnan(plan.waypoints[0].param4)
+    assert math.isnan(plan.waypoints[1].param4)
+    assert all(math.isnan(getattr(plan.waypoints[2], f"param{i}")) for i in range(1, 5))
+    assert plan.waypoints[2].x == 0.0 and plan.waypoints[2].y == 0.0 and plan.waypoints[2].z == 0.0
+
+    # 2. Upload to PX4 preserves NaN in param1..4; upload to ArduPilot sanitizes disallowed NaN to 0.0
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        received = []
+        expected = {"n": 0}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            mtype = m.get_type()
+            if mtype == "MISSION_CLEAR_ALL":
+                inject(ap.mission_ack_encode(
+                    mav.master.source_system, mav.master.source_component,
+                    mavutil.mavlink.MAV_MISSION_ACCEPTED, m.mission_type,
+                ).pack(ap))
+            elif mtype == "MISSION_COUNT":
+                received.clear()
+                expected["n"] = m.count
+                inject(ap.mission_request_int_encode(
+                    mav.master.source_system, mav.master.source_component, 0, m.mission_type,
+                ).pack(ap))
+            elif mtype == "MISSION_ITEM_INT":
+                received.append(m)
+                if m.seq + 1 < expected["n"]:
+                    inject(ap.mission_request_int_encode(
+                        mav.master.source_system, mav.master.source_component, m.seq + 1, m.mission_type,
+                    ).pack(ap))
+                else:
+                    inject(ap.mission_ack_encode(
+                        mav.master.source_system, mav.master.source_component,
+                        mavutil.mavlink.MAV_MISSION_ACCEPTED, m.mission_type,
+                    ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+
+        # PX4 preserves NaN in param1/param4
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, (4 << 16) | (3 << 24), mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        assert mav.upload_mission(plan, timeout=3.0) is True
+        assert math.isnan(received[0].param1) and math.isnan(received[0].param4)
+        assert math.isnan(received[1].param4)
+
+        # send_waypoint() encodes NaN x/y as INT32_MAX on PX4 instead of crashing int(round(NaN))
+        received.clear()
+        assert mav.send_waypoint(0, frame=mavutil.mavlink.MAV_FRAME_MISSION, command=mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR, x=math.nan, y=math.nan) is True
+        assert received[0].x == 2147483647 and received[0].y == 2147483647
+
+        # ArduPilot sanitizes disallowed NaN (param1 of TAKEOFF, param1..4 of RTL) to 0.0 while keeping param4 NaN on WAYPOINT
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        assert mav.upload_mission(plan, timeout=3.0) is True
+        assert received[1].param1 == 0.0 and math.isnan(received[1].param4)  # TAKEOFF (seq 1 after HOME)
+        assert math.isnan(received[2].param4)                                 # WAYPOINT
+        assert all(getattr(received[3], f"param{i}") == 0.0 for i in range(1, 5))  # RTL
+    finally:
+        mav.close()

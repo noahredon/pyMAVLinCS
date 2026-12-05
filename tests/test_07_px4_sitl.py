@@ -505,3 +505,36 @@ def test_px4_upload_mission_non_spatial_commands_live(px4_drone):
         assert downloaded[4].frame == mavutil.mavlink.MAV_FRAME_MISSION
     finally:
         px4_drone.clear_waypoints(timeout=5.0)
+
+
+def test_px4_upload_plan_file_with_null_yaw_live(px4_drone, tmp_path):
+    """Verifies QGC .plan null params[3] (yaw) stay NaN on PX4 instead of locking heading to 0 deg North."""
+    import json
+
+    gps = px4_drone.position_gps()
+    wp1_lat, wp1_lon = px4_drone.cartesian_to_geographic_point(gps.lat, gps.lon, 25.0, 0.0)
+    plan_file = tmp_path / "px4_qgc_null_yaw.plan"
+    plan_file.write_text(json.dumps({
+        "fileType": "Plan",
+        "version": 1,
+        "mission": {
+            "version": 2,
+            "items": [
+                {"type": "SimpleItem", "doJumpId": 1, "command": 22, "frame": 3, "params": [None, 0, 0, None, gps.lat, gps.lon, 10.0]},
+                {"type": "SimpleItem", "doJumpId": 2, "command": 16, "frame": 3, "params": [0, 0, 0, None, wp1_lat, wp1_lon, 10.0]},
+                {"type": "SimpleItem", "doJumpId": 3, "command": 20, "frame": 2, "params": [None, None, None, None, None, None, None]},
+            ],
+        },
+        "geoFence": {"version": 1, "polygons": [], "circles": []},
+        "rallyPoints": {"version": 2, "points": []},
+    }), encoding="utf-8")
+
+    try:
+        assert px4_drone.upload_mission_file(plan_file, timeout=10.0) is True
+        downloaded = px4_drone.download_mission(timeout=10.0)
+        assert downloaded is not None and len(downloaded) == 3
+        # PX4 stores unset yaw as NaN (not 0.0 rad = North!)
+        assert math.isnan(downloaded[0].param4)
+        assert math.isnan(downloaded[1].param4)
+    finally:
+        px4_drone.clear_waypoints(timeout=5.0)
