@@ -479,3 +479,29 @@ def test_px4_loiter_here_live(px4_drone):
         if px4_drone.motors_armed():
             px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_upload_mission_non_spatial_commands_live(px4_drone):
+    """Verifies PX4 accepts non-spatial mission commands (DO_CHANGE_SPEED, DO_JUMP, RTL) auto-normalized to MAV_FRAME_MISSION."""
+    from pyMAVLinCS.mavtypes import MissionItem
+
+    gps = px4_drone.position_gps()
+    wp1_lat, wp1_lon = px4_drone.cartesian_to_geographic_point(gps.lat, gps.lon, 20.0, 0.0)
+    # Deliberately leave default frame=MAV_FRAME_GLOBAL_RELATIVE_ALT on non-spatial commands
+    mission = [
+        MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, x=gps.lat, y=gps.lon, z=10.0, param4=math.nan),
+        MissionItem(command=mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, param1=1.0, param2=5.0, param3=-1.0),
+        MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, x=wp1_lat, y=wp1_lon, z=10.0, param4=math.nan),
+        MissionItem(command=mavutil.mavlink.MAV_CMD_DO_JUMP, param1=3.0, param2=1.0),  # 1-based -> seq 2 on PX4
+        MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH),
+    ]
+    try:
+        assert px4_drone.upload_mission(mission, timeout=10.0) is True
+        downloaded = px4_drone.download_mission(timeout=10.0)
+        assert downloaded is not None and len(downloaded) == 5
+        assert [wp.command for wp in downloaded] == [wp.command for wp in mission]
+        assert downloaded[1].frame == mavutil.mavlink.MAV_FRAME_MISSION
+        assert downloaded[3].frame == mavutil.mavlink.MAV_FRAME_MISSION
+        assert downloaded[4].frame == mavutil.mavlink.MAV_FRAME_MISSION
+    finally:
+        px4_drone.clear_waypoints(timeout=5.0)

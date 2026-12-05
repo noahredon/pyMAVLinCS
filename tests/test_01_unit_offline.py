@@ -4996,3 +4996,89 @@ def test_px4_loiter_here_offline():
         assert sent == []
     finally:
         mav.close()
+
+
+def test_px4_upload_mission_frame_normalization_offline():
+    """Tests that PX4 upload_mission() normalizes non-spatial commands to MAV_FRAME_MISSION while ArduPilot keeps global frames."""
+    from pyMAVLinCS import mavtypes
+
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        received_items = []
+        expected_count = {"n": 0}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            mtype = m.get_type()
+            if mtype == "MISSION_CLEAR_ALL":
+                inject(ap.mission_ack_encode(
+                    mav.master.source_system, mav.master.source_component,
+                    mavutil.mavlink.MAV_MISSION_ACCEPTED, m.mission_type,
+                ).pack(ap))
+            elif mtype == "MISSION_COUNT":
+                received_items.clear()
+                expected_count["n"] = m.count
+                inject(ap.mission_request_int_encode(
+                    mav.master.source_system, mav.master.source_component, 0, m.mission_type,
+                ).pack(ap))
+            elif mtype == "MISSION_ITEM_INT":
+                received_items.append(m)
+                if m.seq + 1 < expected_count["n"]:
+                    inject(ap.mission_request_int_encode(
+                        mav.master.source_system, mav.master.source_component, m.seq + 1, m.mission_type,
+                    ).pack(ap))
+                else:
+                    inject(ap.mission_ack_encode(
+                        mav.master.source_system, mav.master.source_component,
+                        mavutil.mavlink.MAV_MISSION_ACCEPTED, m.mission_type,
+                    ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+
+        mission = [
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, x=47.39, y=8.54, z=15.0),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, param1=1.0, param2=6.0),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, x=47.40, y=8.55, z=15.0),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_DO_JUMP, param1=3.0, param2=1.0),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_DO_SET_ROI, param1=mavutil.mavlink.MAV_ROI_LOCATION, x=47.40, y=8.55, z=0.0),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_DO_SET_ROI, param1=mavutil.mavlink.MAV_ROI_WPNEXT),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_DO_LAND_START, x=47.39, y=8.54, z=0.0),
+            mavtypes.MissionItem(command=mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH),
+        ]
+
+        # 1. PX4: non-spatial items normalized to MAV_FRAME_MISSION; spatial items & ROI_LOCATION keep global frame
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, (4 << 16) | (3 << 24), mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        assert mav.upload_mission(mission, timeout=3.0) is True
+        assert len(received_items) == len(mission)
+        assert received_items[0].frame == mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT  # NAV_TAKEOFF
+        assert received_items[1].frame == mavutil.mavlink.MAV_FRAME_MISSION              # DO_CHANGE_SPEED
+        assert received_items[2].frame == mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT  # NAV_WAYPOINT
+        assert received_items[3].frame == mavutil.mavlink.MAV_FRAME_MISSION              # DO_JUMP
+        assert received_items[3].param1 == 2.0                                           # shifted 1-based -> 0-based
+        assert received_items[4].frame == mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT  # DO_SET_ROI (LOCATION)
+        assert received_items[5].frame == mavutil.mavlink.MAV_FRAME_MISSION              # DO_SET_ROI (WPNEXT)
+        assert received_items[6].frame == mavutil.mavlink.MAV_FRAME_MISSION              # DO_LAND_START
+        assert received_items[7].frame == mavutil.mavlink.MAV_FRAME_MISSION              # NAV_RETURN_TO_LAUNCH
+
+        # 2. ArduPilot: DO_LAND_START retains its global frame and scaled coordinates (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 10, mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        assert mav.upload_mission(mission, timeout=3.0) is True
+        # seq 0 is HOME on ArduPilot, so DO_LAND_START is at index 7
+        assert received_items[7].command == mavutil.mavlink.MAV_CMD_DO_LAND_START
+        assert received_items[7].frame == mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT
+        assert received_items[7].x == int(round(47.39 * 1e7))
+    finally:
+        mav.close()

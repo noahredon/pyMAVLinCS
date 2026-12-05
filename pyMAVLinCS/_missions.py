@@ -65,6 +65,56 @@ class _Missions(_FlightControl):
         mavutil.mavlink.MAV_CMD_NAV_FENCE_RETURN_POINT,
         mavutil.mavlink.MAV_CMD_NAV_RALLY_POINT,
     ))
+    # Non-spatial mission commands that PX4 strictly requires in MAV_FRAME_MISSION (mavlink_mission.cpp:1649-1733)
+    _PX4_MISSION_FRAME_COMMANDS = frozenset((
+        mavutil.mavlink.MAV_CMD_DO_JUMP,
+        mavutil.mavlink.MAV_CMD_DO_WINCH,
+        mavutil.mavlink.MAV_CMD_DO_GRIPPER,
+        mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+        mavutil.mavlink.MAV_CMD_DO_SET_HOME,
+        mavutil.mavlink.MAV_CMD_DO_LAND_START,
+        mavutil.mavlink.MAV_CMD_DO_TRIGGER_CONTROL,
+        mavutil.mavlink.MAV_CMD_DO_DIGICAM_CONTROL,
+        mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE,
+        mavutil.mavlink.MAV_CMD_DO_MOUNT_CONTROL,
+        mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+        mavutil.mavlink.MAV_CMD_SET_CAMERA_FOCUS,
+        mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE,
+        mavutil.mavlink.MAV_CMD_IMAGE_START_CAPTURE,
+        mavutil.mavlink.MAV_CMD_IMAGE_STOP_CAPTURE,
+        mavutil.mavlink.MAV_CMD_VIDEO_START_CAPTURE,
+        mavutil.mavlink.MAV_CMD_VIDEO_STOP_CAPTURE,
+        mavutil.mavlink.MAV_CMD_DO_CONTROL_VIDEO,
+        mavutil.mavlink.MAV_CMD_DO_SET_CAM_TRIGG_DIST,
+        mavutil.mavlink.MAV_CMD_OBLIQUE_SURVEY,
+        mavutil.mavlink.MAV_CMD_DO_SET_CAM_TRIGG_INTERVAL,
+        mavutil.mavlink.MAV_CMD_SET_CAMERA_MODE,
+        mavutil.mavlink.MAV_CMD_SET_CAMERA_SOURCE,
+        mavutil.mavlink.MAV_CMD_DO_VTOL_TRANSITION,
+        mavutil.mavlink.MAV_CMD_NAV_DELAY,
+        mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
+        mavutil.mavlink.MAV_CMD_DO_SET_ROI_WPNEXT_OFFSET,
+        mavutil.mavlink.MAV_CMD_DO_SET_ROI_NONE,
+        mavutil.mavlink.MAV_CMD_DO_AUTOTUNE_ENABLE,
+        mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
+        mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR,
+        mavutil.mavlink.MAV_CMD_CONDITION_DELAY,
+    ))
+
+    @classmethod
+    def _normalize_px4_mission_item(cls, wp: mavtypes.MissionItem) -> mavtypes.MissionItem:
+        """Normalizes a mission item's frame to ``MAV_FRAME_MISSION`` when required by PX4."""
+        if wp.frame == mavutil.mavlink.MAV_FRAME_MISSION:
+            return wp
+        if wp.command in cls._PX4_MISSION_FRAME_COMMANDS:
+            return wp._replace(frame=mavutil.mavlink.MAV_FRAME_MISSION)
+        if wp.command in (mavutil.mavlink.MAV_CMD_DO_SET_ROI, mavutil.mavlink.MAV_CMD_NAV_ROI):
+            if math.isfinite(wp.param1) and int(wp.param1) in (
+                mavutil.mavlink.MAV_ROI_WPNEXT,
+                mavutil.mavlink.MAV_ROI_WPINDEX,
+            ):
+                return wp._replace(frame=mavutil.mavlink.MAV_FRAME_MISSION)
+        return wp
 
     def send_waypoint(self,
             waypoint_index: int,
@@ -269,8 +319,9 @@ class _Missions(_FlightControl):
             - For ``MAV_CMD_DO_JUMP`` items in ``waypoints``, ``param1`` uses 1-based item numbering (``1`` = 1st mission
               item, matching Mission Planner, QGroundControl, and ArduPilot ``current_waypoint_seq()``), and is
               automatically converted to 0-based sequence indexing when uploading to PX4.
-            - Tested on ArduPilot SITL (Copter, Plane, QuadPlane); PX4 behavior has only been verified with offline
-              unit tests and still needs real PX4 SITL / hardware testing.
+            - On **PX4**, non-spatial mission commands (e.g., ``NAV_RETURN_TO_LAUNCH``, ``DO_CHANGE_SPEED``,
+              ``DO_JUMP``, ``DO_LAND_START``, ``DO_VTOL_TRANSITION``, camera/gimbal items) are automatically
+              normalized to ``MAV_FRAME_MISSION`` as required by PX4's mission parser.
         """
         self.logger.info("Uploading mission..")
         timeout = kwargs.get('timeout', 15.0)
@@ -388,12 +439,15 @@ class _Missions(_FlightControl):
                 ))
             else:
                 # PX4 uses 0-based sequence numbers without a seq 0 HOME slot: shift 1-based DO_JUMP targets by -1
+                is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
                 wire_wps = [
                     wp._replace(param1=max(0.0, wp.param1 - 1.0))
                     if wp.command == mavutil.mavlink.MAV_CMD_DO_JUMP and wp.param1 >= 1.0
                     else wp
                     for wp in wire_wps
                 ]
+                if is_px4:
+                    wire_wps = [self._normalize_px4_mission_item(wp) for wp in wire_wps]
 
         start_time = time.monotonic()
 
