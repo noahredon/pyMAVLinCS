@@ -436,3 +436,46 @@ def test_px4_start_mission_live(px4_drone):
             px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
         px4_drone.clear_waypoints(timeout=5.0)
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_loiter_here_live(px4_drone):
+    """Verifies PX4 loiter_here(): DO_ORBIT (radius+ccw), default LOITER hold, and altitude-only hold on live SITL."""
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    try:
+        time.sleep(0.5)
+        home_alt = px4_drone.home_position().altitude_home
+        assert not math.isnan(home_alt)
+        assert px4_drone.takeoff(10.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+
+        # 1. Parameterized orbit (radius=10 m, CCW) -> enters PX4 ORBIT mode (main=3, sub=1)
+        assert px4_drone.loiter_here(radius=10.0, ccw=True, timeout_ack=3) is True
+        orbit_deadline = time.monotonic() + 5.0
+        while time.monotonic() < orbit_deadline:
+            if (px4_drone.custom_main_mode(), px4_drone.custom_sub_mode()) == (3, 1):
+                break
+            time.sleep(0.1)
+        assert (px4_drone.custom_main_mode(), px4_drone.custom_sub_mode()) == (3, 1)
+
+        # 2. Default loiter_here() returns to AUTO.LOITER (4, 3)
+        assert px4_drone.loiter_here(timeout_ack=3, timeout_set_mode=5) is True
+        assert px4_drone.mode() == "LOITER"
+
+        # 3. Altitude-only loiter_here(altitude=15.0) climbs to home_alt + 15 m via DO_REPOSITION
+        assert px4_drone.loiter_here(altitude=15.0, timeout_ack=3) is True
+        alt_deadline = time.monotonic() + 20.0
+        while time.monotonic() < alt_deadline:
+            if abs(px4_drone.position_gps().alt - (home_alt + 15.0)) < 1.5:
+                break
+            time.sleep(0.2)
+        assert abs(px4_drone.position_gps().alt - (home_alt + 15.0)) < 2.5
+    finally:
+        if px4_drone.motors_armed():
+            px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

@@ -4919,3 +4919,80 @@ def test_px4_start_mission_offline():
         assert mav.start_mission(timeout=0.3) is False
     finally:
         mav.close()
+
+
+def test_px4_loiter_here_offline():
+    """Tests PX4 loiter_here(): default LOITER mode, altitude-only DO_REPOSITION, and radius/ccw DO_ORBIT."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(main_mode: int, sub_mode: int):
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(px4.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() in ("COMMAND_LONG", "COMMAND_INT"):
+                sent.append(m)
+                inject(px4.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+                if m.command == mavutil.mavlink.MAV_CMD_DO_SET_MODE:
+                    push_hb(int(m.param2), int(m.param3))
+
+        mav.set_additional_send_callback(on_send)
+        push_hb(4, 4)  # MISSION
+        inject(px4.home_position_encode(
+            int(47.3977 * 1e7), int(8.5456 * 1e7), 488000,
+            0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0,
+        ).pack(px4))
+
+        # 1. Default loiter_here() switches to AUTO.LOITER via DO_SET_MODE (never NAV_LOITER_UNLIM)
+        sent.clear()
+        assert mav.loiter_here(timeout_ack=1.0, timeout_set_mode=1.0) is True
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+        assert (int(sent[0].param2), int(sent[0].param3)) == (4, 3)
+
+        # 2. Altitude-only delegates to DO_REPOSITION (AMSL + INT32_MAX + force_guided)
+        sent.clear()
+        assert mav.loiter_here(altitude=20.0, timeout_ack=1.0) is True
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_REPOSITION
+        assert sent[0].x == 2147483647 and sent[0].y == 2147483647
+        assert math.isclose(sent[0].z, 508.0, abs_tol=1e-3)
+
+        # 3. Parameterized orbit CW & CCW sends COMMAND_INT(DO_ORBIT) with +/-radius, INT32_MAX, and AMSL z
+        sent.clear()
+        assert mav.loiter_here(radius=15.0, ccw=False, timeout_ack=1.0) is True
+        assert sent[0].get_type() == "COMMAND_INT"
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_ORBIT
+        assert math.isclose(sent[0].param1, 15.0, abs_tol=1e-3)
+        assert sent[0].x == 2147483647 and sent[0].y == 2147483647
+        assert math.isnan(sent[0].z)
+
+        sent.clear()
+        assert mav.loiter_here(radius=12.0, ccw=True, altitude=25.0, timeout_ack=1.0) is True
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_ORBIT
+        assert math.isclose(sent[0].param1, -12.0, abs_tol=1e-3)
+        assert math.isclose(sent[0].z, 513.0, abs_tol=1e-3)
+
+        # 4. Terrain frame rejected safely on PX4 DO_ORBIT
+        sent.clear()
+        assert mav.loiter_here(
+            radius=12.0, altitude=25.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT, timeout_ack=1.0
+        ) is False
+        assert sent == []
+    finally:
+        mav.close()

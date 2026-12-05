@@ -1526,20 +1526,23 @@ class _FlightControl(_System):
         ) -> bool:
         """Commands the vehicle to hold / loiter immediately at its current position.
 
-        - When called with default parameters, sends ``MAV_CMD_NAV_LOITER_UNLIM``
-          (switches ArduPilot to ``LOITER`` mode using the autopilot's default loiter radius and current altitude).
-        - When ``radius > 0``, ``ccw=True``, or ``altitude`` is specified, delegates to ``do_reposition()`` at the
-          vehicle's current GPS coordinates (``force_guided=True``) so the exact orbit radius, direction (CW/CCW),
-          and target altitude are applied in ``GUIDED`` mode.
+        - **ArduPilot**:
+            - Default parameters: sends ``MAV_CMD_NAV_LOITER_UNLIM`` (switches to ``LOITER``, or ``HOLD`` on Rover/Boat).
+            - With ``radius > 0``, ``ccw=True``, or ``altitude``: delegates to ``do_reposition()`` at current GPS coordinates.
+        - **PX4**:
+            - Default parameters: switches to ``LOITER`` (Hold) mode via ``set_mode("LOITER")``.
+            - With ``altitude`` only: delegates to ``do_reposition()`` (``force_guided=True``).
+            - With ``radius > 0`` (or ``ccw=True``): sends ``COMMAND_INT(MAV_CMD_DO_ORBIT)`` (supported on both
+              Multirotor and Fixed-Wing; negative ``param1`` encodes CCW, ``x/y = INT32_MAX``, and ``z`` is converted to AMSL).
 
         Args:
-            radius (float): Fixed-wing loiter radius in meters (0.0 uses autopilot default ``WP_LOITER_RAD``). Must be >= 0. Default: 0.0.
-            ccw (bool): Fixed-wing orbit direction: ``False`` for clockwise, ``True`` for counter-clockwise (requires ``radius > 0`` on ArduPlane). Default: False.
+            radius (float): Loiter/orbit radius in meters (``0.0`` uses autopilot default). Must be >= 0. Default: 0.0.
+            ccw (bool): Orbit direction: ``False`` for clockwise, ``True`` for counter-clockwise (requires ``radius > 0`` on ArduPlane and PX4). Default: False.
             altitude (float|None): Optional target altitude in meters (according to ``frame``). ``None`` keeps current altitude. Default: None.
-            frame (int): ``MAV_FRAME`` coordinate frame used when delegating to ``do_reposition()``. Default: ``MAV_FRAME_GLOBAL_RELATIVE_ALT_INT``.
+            frame (int): ``MAV_FRAME`` coordinate frame for ``altitude``. Default: ``MAV_FRAME_GLOBAL_RELATIVE_ALT_INT``.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
-            **timeout_set_mode (float|None): Mode change verification timeout in seconds on ArduPlane (``0`` skips verification). Default: ``4``.
+            **timeout_set_mode (float|None): Mode change verification timeout in seconds on ArduPlane and PX4 default hold (``0`` skips verification). Default: ``4``.
 
         Returns:
             bool: True if the loiter command was accepted by the flight controller, False otherwise.
@@ -1551,6 +1554,8 @@ class _FlightControl(_System):
               ``wait_mode_changed()`` (when ``timeout_set_mode != 0``).
             - On **ArduPilot Rover / Boat**, default ``loiter_here()`` switches to ``HOLD`` mode (Rover does not
               implement ``MAV_CMD_NAV_LOITER_UNLIM``).
+            - On **PX4**, ``MAV_CMD_DO_ORBIT`` requires the vehicle to be airborne and enforces ``radius`` within
+              ``[1.0, MC_ORBIT_RAD_MAX]`` on Multirotors. Terrain frames are not supported on PX4.
         """
         self.logger.info("Commanding loiter at current position (radius=%s, ccw=%s, alt=%s)..", radius, ccw, altitude)
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1576,9 +1581,97 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+
+        if is_px4:
+            # Default hold: AUTO.LOITER (Hold) mode
+            if radius == 0.0 and not ccw and not has_alt:
+                return self.set_mode(
+                    mode="LOITER",
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                    timeout_set_mode=timeout_set_mode,
+                )
+
+            # Altitude-only hold: delegate to do_reposition() (handles REL->AMSL and INT32_MAX)
+            if radius == 0.0 and not ccw:
+                return self.do_reposition(
+                    altitude=float(altitude),
+                    frame=frame,
+                    force_guided=True,
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                )
+
+            # Parameterized orbit (MC and FW): MAV_CMD_DO_ORBIT via COMMAND_INT
+            if ccw and radius == 0.0:
+                self.logger.warning(
+                    "PX4 DO_ORBIT requires radius > 0 to set ccw direction; using autopilot default radius/direction"
+                )
+                orbit_radius = math.nan
+            else:
+                orbit_radius = -float(radius) if ccw else float(radius)
+
+            rel_frames = (
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            )
+            msl_frames = (
+                mavutil.mavlink.MAV_FRAME_GLOBAL,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
+            )
+            if has_alt:
+                if frame in rel_frames:
+                    target_amsl = self._rel_alt_to_amsl(altitude, target_system=target_system, timeout_ack=timeout_ack)
+                    if target_amsl is None:
+                        return False
+                elif frame in msl_frames:
+                    target_amsl = float(altitude)
+                else:
+                    self.logger.error(
+                        "PX4 DO_ORBIT does not support frame %s; "
+                        "use MAV_FRAME_GLOBAL or MAV_FRAME_GLOBAL_RELATIVE_ALT",
+                        frame,
+                    )
+                    return False
+            else:
+                target_amsl = math.nan
+
+            self.master.mav.command_int_send(
+                target_system,
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                mavutil.mavlink.MAV_FRAME_GLOBAL,
+                mavutil.mavlink.MAV_CMD_DO_ORBIT,
+                0,  # current (unused)
+                0,  # autocontinue (unused)
+                orbit_radius,  # param1: +radius (CW) / -radius (CCW) / NaN (default)
+                math.nan,  # param2: tangential velocity (NaN = default)
+                math.nan,  # param3: yaw behavior (NaN = default)
+                math.nan,  # param4: reserved
+                2147483647,  # x (INT32_MAX): current latitude
+                2147483647,  # y (INT32_MAX): current longitude
+                target_amsl,  # z: AMSL altitude or NaN (keep current)
+            )
+            accepted = self.wait_command_ack(
+                command=mavutil.mavlink.MAV_CMD_DO_ORBIT,
+                source_system=target_system,
+                timeout=timeout_ack,
+            )
+            if accepted:
+                self.logger.info("Orbit command accepted")
+            elif accepted is None:
+                if self.mission_ended:
+                    self.logger.critical("Mission ended")
+                else:
+                    self.logger.critical("DO_ORBIT timed out")
+            else:
+                self.logger.error("DO_ORBIT failed or refused")
+            return bool(accepted)
+
         # Default hold: HOLD mode on ArduPilot Rover/Boat, else MAV_CMD_NAV_LOITER_UNLIM
         if radius == 0.0 and not ccw and not has_alt:
-            is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
             if is_ardupilot and self.vehicle_type_int(source_system=target_system) in self._ROVER_MAV_TYPES:
                 self.logger.info("Holding ArduPilot Rover/Boat position via HOLD mode..")
                 return self.set_mode(
