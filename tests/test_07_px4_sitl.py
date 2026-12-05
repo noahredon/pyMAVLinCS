@@ -323,3 +323,47 @@ def test_px4_do_reposition_live(px4_drone):
         px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
         assert px4_drone.wait_motors_disarmed(timeout=40) is True
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_change_altitude_live(px4_drone):
+    """Verifies PX4 change_altitude() with relative->AMSL conversion and direct AMSL + ignored rate on live SITL."""
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    try:
+        time.sleep(0.5)
+        home_alt = px4_drone.home_position().altitude_home
+        assert not math.isnan(home_alt)
+        assert px4_drone.takeoff(10.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+        # PX4 DO_CHANGE_ALTITUDE requires LOITER (Hold) or GUIDED_COURSE
+        assert px4_drone.wait_mode_changed("LOITER", timeout=10) is True
+
+        # 1. Climb to 16 m relative (converted internally to home_alt + 16 m AMSL)
+        assert px4_drone.change_altitude(16.0, timeout_ack=3) is True
+        alt_deadline = time.monotonic() + 20.0
+        while time.monotonic() < alt_deadline:
+            if abs(px4_drone.position_gps().alt - (home_alt + 16.0)) < 1.5:
+                break
+            time.sleep(0.2)
+        assert abs(px4_drone.position_gps().alt - (home_alt + 16.0)) < 2.5
+
+        # 2. Descend to home_alt + 12 m using MAV_FRAME_GLOBAL and rate=1.5 (ignored with warning on PX4)
+        target_amsl = home_alt + 12.0
+        assert px4_drone.change_altitude(
+            target_amsl, frame=mavutil.mavlink.MAV_FRAME_GLOBAL, rate=1.5, timeout_ack=3
+        ) is True
+        alt_deadline = time.monotonic() + 20.0
+        while time.monotonic() < alt_deadline:
+            if abs(px4_drone.position_gps().alt - target_amsl) < 1.5:
+                break
+            time.sleep(0.2)
+        assert abs(px4_drone.position_gps().alt - target_amsl) < 2.5
+    finally:
+        px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
+        assert px4_drone.wait_motors_disarmed(timeout=40) is True
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

@@ -1657,13 +1657,14 @@ class _FlightControl(_System):
         - On **ArduPlane** with ``rate=None``: sends ``MAV_CMD_DO_CHANGE_ALTITUDE`` (works in ``GUIDED``, ``LOITER``, and ``AUTO`` modes).
         - On **ArduPlane** with ``rate`` specified (``>= 0``): sends ``MAV_CMD_GUIDED_CHANGE_ALTITUDE``.
         - On **ArduCopter**: updates target altitude at the current horizontal GPS position via ``do_reposition()`` in ``GUIDED`` mode.
+        - On **PX4**: sends ``MAV_CMD_DO_CHANGE_ALTITUDE`` with an AMSL altitude (automatically converted from HOME-relative frames; ``rate`` is ignored with a warning).
 
         Args:
             altitude (float): Target altitude in meters (according to ``frame``).
             frame (int): Global ``MAV_FRAME`` for ``altitude``. Default: ``MAV_FRAME_GLOBAL_RELATIVE_ALT``.
             rate (float|None): Optional vertical slew rate in m/s (``0.0`` = maximum rate) using
-                ``MAV_CMD_GUIDED_CHANGE_ALTITUDE`` (ArduPlane ``GUIDED`` mode only; ignored with a warning on ArduCopter).
-                ``None`` uses ``MAV_CMD_DO_CHANGE_ALTITUDE``. Default: None.
+                ``MAV_CMD_GUIDED_CHANGE_ALTITUDE`` (ArduPlane ``GUIDED`` mode only; ignored with a warning on
+                ArduCopter and PX4). ``None`` uses ``MAV_CMD_DO_CHANGE_ALTITUDE``. Default: None.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
             **timeout_ack (float|None): ACK waiting timeout in seconds. 0 means no wait (returns False). None means no timeout. Default: 2.
 
@@ -1678,6 +1679,10 @@ class _FlightControl(_System):
               reached).
             - When using ``rate`` on **ArduPlane**, ``MAV_CMD_GUIDED_CHANGE_ALTITUDE`` strictly requires ``GUIDED``
               mode and denies ``altitude == 0`` or ``altitude == -1``.
+            - On **PX4**, ``MAV_CMD_DO_CHANGE_ALTITUDE`` ignores ``frame`` and always treats ``altitude`` as AMSL.
+              ``pyMAVLinCS`` converts ``MAV_FRAME_GLOBAL_RELATIVE_ALT*`` to AMSL via ``HOME_POSITION``,
+              rejects terrain frames, and ignores ``rate`` with a warning. PX4 requires the vehicle to be armed
+              and already in ``LOITER`` (Hold) or ``GUIDED_COURSE`` mode.
         """
         self.logger.info("Changing target altitude to %s m (frame=%s, rate=%s)..", altitude, frame, rate)
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1712,7 +1717,9 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         is_copter = (self.vehicle_type_int(source_system=target_system) in self._COPTER_MAV_TYPES)
 
         # ArduCopter does not implement DO_CHANGE_ALTITUDE / GUIDED_CHANGE_ALTITUDE
@@ -1733,24 +1740,57 @@ class _FlightControl(_System):
                 timeout_ack=timeout_ack,
             )
 
-        if rate is not None:
-            if altitude == 0.0 or altitude == -1.0:
+        send_altitude = float(altitude)
+        send_frame = frame
+        effective_rate = rate
+
+        if is_px4:
+            rel_frames = (
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            )
+            msl_frames = (
+                mavutil.mavlink.MAV_FRAME_GLOBAL,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_INT,
+            )
+            if frame not in rel_frames and frame not in msl_frames:
+                self.logger.error(
+                    "PX4 DO_CHANGE_ALTITUDE does not support frame %s; "
+                    "use MAV_FRAME_GLOBAL or MAV_FRAME_GLOBAL_RELATIVE_ALT",
+                    frame,
+                )
+                return False
+            if rate is not None:
+                self.logger.warning(
+                    "Altitude slew rate parameter is ignored on PX4 "
+                    "(MAV_CMD_GUIDED_CHANGE_ALTITUDE is not supported); using MAV_CMD_DO_CHANGE_ALTITUDE"
+                )
+                effective_rate = None
+            if frame in rel_frames:
+                amsl = self._rel_alt_to_amsl(altitude, target_system=target_system, timeout_ack=timeout_ack)
+                if amsl is None:
+                    return False
+                send_altitude = amsl
+            send_frame = mavutil.mavlink.MAV_FRAME_GLOBAL
+
+        if effective_rate is not None:
+            if send_altitude == 0.0 or send_altitude == -1.0:
                 self.logger.error("MAV_CMD_GUIDED_CHANGE_ALTITUDE does not allow altitude=0 or -1 on ArduPlane")
                 return False
             self.master.mav.command_int_send(
                 target_system, # target_system
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
-                frame, # coordinate frame
+                send_frame, # coordinate frame
                 mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_ALTITUDE, # command
                 0, # current (unused)
                 0, # autocontinue (unused)
                 0.0, # param1 (reserved)
                 0.0, # param2 (reserved)
-                float(rate), # param3 (rate of change in m/s; 0 = max rate)
+                float(effective_rate), # param3 (rate of change in m/s; 0 = max rate)
                 0.0, # param4 (reserved)
                 0, # x (unused)
                 0, # y (unused)
-                float(altitude) # z (target altitude)
+                send_altitude # z (target altitude)
             )
             cmd_id = mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_ALTITUDE
         else:
@@ -1759,8 +1799,8 @@ class _FlightControl(_System):
                 mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
                 mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE, # command
                 0, # confirmation
-                float(altitude), # param1 (altitude)
-                float(frame), # param2 (MAV_FRAME)
+                send_altitude, # param1 (altitude; AMSL on PX4)
+                float(send_frame), # param2 (MAV_FRAME)
                 0,0,0,0,0 # param3-7 (unused)
             )
             cmd_id = mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE

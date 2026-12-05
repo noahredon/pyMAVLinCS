@@ -4702,3 +4702,74 @@ def test_px4_do_reposition_amsl_and_int32_max_offline():
         assert math.isnan(sent[0].param4)
     finally:
         mav.close()
+
+
+def test_px4_change_altitude_amsl_and_rate_offline(caplog):
+    """Tests PX4 change_altitude(): REL->AMSL conversion, terrain rejection, direct AMSL, and rate ignored with warning."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        inject(px4.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+            (4 << 16) | (3 << 24), mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(px4))
+        inject(px4.home_position_encode(
+            int(47.3977 * 1e7), int(8.5456 * 1e7), 488000,
+            0.0, 0.0, 0.0, [1.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0,
+        ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() in ("COMMAND_LONG", "COMMAND_INT"):
+                sent.append(m)
+                inject(px4.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. Default RELATIVE frame converts altitude via HOME (488 + 35 = 523 AMSL) and sends MAV_FRAME_GLOBAL
+        sent.clear()
+        assert mav.change_altitude(35.0, timeout_ack=1.0) is True
+        assert len(sent) == 1
+        assert sent[0].get_type() == "COMMAND_LONG"
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE
+        assert math.isclose(sent[0].param1, 523.0, abs_tol=1e-3)
+        assert sent[0].param2 == float(mavutil.mavlink.MAV_FRAME_GLOBAL)
+
+        # 2. Passing rate on PX4 logs a warning, ignores rate, and still sends DO_CHANGE_ALTITUDE (not GUIDED_CHANGE_ALTITUDE)
+        sent.clear()
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_altitude(40.0, rate=2.0, timeout_ack=1.0) is True
+        assert "ignored on PX4" in caplog.text
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE
+        assert math.isclose(sent[0].param1, 528.0, abs_tol=1e-3)
+
+        # 3. Direct AMSL frame (MAV_FRAME_GLOBAL) works even without HOME_POSITION
+        mav.master.messages.pop("HOME_POSITION", None)
+        mav.master.sysid_state[1].messages.pop("HOME_POSITION", None)
+        sent.clear()
+        assert mav.change_altitude(540.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL, timeout_ack=1.0) is True
+        assert math.isclose(sent[0].param1, 540.0, abs_tol=1e-3)
+        assert sent[0].param2 == float(mavutil.mavlink.MAV_FRAME_GLOBAL)
+
+        # 4. Relative frame without HOME_POSITION fails safely
+        assert mav.change_altitude(35.0, timeout_ack=0.1) is False
+
+        # 5. Terrain frame is rejected safely on PX4 without sending
+        sent.clear()
+        assert mav.change_altitude(35.0, frame=mavutil.mavlink.MAV_FRAME_GLOBAL_TERRAIN_ALT, timeout_ack=1.0) is False
+        assert sent == []
+    finally:
+        mav.close()
