@@ -1802,10 +1802,14 @@ class _Missions(_FlightControl):
             bool: ``True`` if the go-around command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Supported on ArduPlane (fixed-wing and QuadPlane).
-            - On ArduPlane, the aircraft must be in ``AUTO`` mode and actively executing a
+            - Supported on **ArduPlane** (fixed-wing and QuadPlane) and **PX4** (fixed-wing and VTOL in FW landing).
+            - On **ArduPlane**, the aircraft must be in ``AUTO`` mode and actively executing a
               landing command (e.g., ``MAV_CMD_NAV_LAND`` or ``MAV_CMD_NAV_VTOL_LAND``) for
               this command to be accepted.
+            - On **PX4**, Navigator unconditionally acknowledges ``MAV_CMD_DO_GO_AROUND`` with
+              ``ACCEPTED`` (even on multirotors, rovers, or while disarmed), while only
+              ``FixedWingModeManager`` actually executes the go-around during an ``AUTO`` landing
+              and ignores ``altitude`` (using ``MIS_LND_ABRT_ALT`` instead).
         """
         self.logger.info("Triggering go-around (DO_GO_AROUND)..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1824,6 +1828,19 @@ class _Missions(_FlightControl):
 
         if target_system is None:
             target_system = self.master.target_system
+
+        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            vtype = self.vehicle_type_int(source_system=target_system)
+            if vtype != -1 and vtype not in (mavutil.mavlink.MAV_TYPE_FIXED_WING, *self._VTOL_MAV_TYPES):
+                self.logger.warning(
+                    "PX4 DO_GO_AROUND is only executed on Fixed-Wing/VTOL during AUTO landing "
+                    "(Navigator unconditionally acknowledges ACCEPTED on other vehicle types)"
+                )
+            if altitude > 0:
+                self.logger.warning(
+                    "PX4 DO_GO_AROUND ignores altitude=%s (uses MIS_LND_ABRT_ALT parameter)",
+                    altitude,
+                )
 
         self.master.mav.command_long_send(
             target_system, # target_system

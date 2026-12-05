@@ -5944,3 +5944,55 @@ def test_px4_change_speed_warnings_offline(caplog):
         assert "PX4" not in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_do_go_around_warnings_offline(caplog):
+    """Tests PX4 do_go_around() warnings for non-FW/VTOL vehicles and ignored altitude parameter."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(vtype: int, autopilot: int = mavutil.mavlink.MAV_AUTOPILOT_PX4):
+            inject(ap.heartbeat_encode(
+                vtype, autopilot, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(ap))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG" and m.command == mavutil.mavlink.MAV_CMD_DO_GO_AROUND:
+                inject(ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. PX4 Multirotor with altitude > 0 logs both warnings
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_go_around(altitude=30.0, timeout_ack=1.0) is True
+        assert "Fixed-Wing/VTOL" in caplog.text
+        assert "MIS_LND_ABRT_ALT" in caplog.text
+
+        # 2. PX4 Fixed-Wing with default altitude=0.0 logs no warning
+        push_hb(mavutil.mavlink.MAV_TYPE_FIXED_WING)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_go_around(altitude=0.0, timeout_ack=1.0) is True
+        assert caplog.text == ""
+
+        # 3. ArduPlane with altitude=30.0 logs no PX4 warning (zero regression)
+        push_hb(mavutil.mavlink.MAV_TYPE_FIXED_WING, autopilot=mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_go_around(altitude=30.0, timeout_ack=1.0) is True
+        assert "PX4" not in caplog.text
+    finally:
+        mav.close()

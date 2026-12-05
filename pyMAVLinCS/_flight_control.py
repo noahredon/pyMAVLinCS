@@ -4120,11 +4120,14 @@ class _FlightControl(_System):
             bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Supported on ArduPlane and ArduCopter (4.2+, switches to ``AUTO`` / ``AUTO_RTL``).
+            - Supported on **ArduPlane**, **ArduCopter** (4.2+, switches to ``AUTO`` / ``AUTO_RTL``), and **PX4**.
             - Fails (returns ``False``) if no ``MAV_CMD_DO_LAND_START`` marker is present in the uploaded mission.
             - If multiple ``MAV_CMD_DO_LAND_START`` markers exist in the mission, ArduPilot chooses the closest one
               in 3D (latitude, longitude, altitude) to the vehicle's current location (or uses the
               coordinates of the following waypoint if the marker's coordinates are 0).
+            - On **PX4**, Navigator acknowledges ``ACCEPTED`` as soon as a ``MAV_CMD_DO_LAND_START`` marker is found
+              and queues an internal ``MAV_CMD_MISSION_START`` asynchronously — before Commander confirms the
+              transition to ``MISSION`` mode. Verify ``mode() == "MISSION"`` if mode transition confirmation is required.
         """
         self.logger.info("Starting mission landing sequence (DO_LAND_START)..")
         timeout_ack = kwargs.get('timeout_ack', 2)
