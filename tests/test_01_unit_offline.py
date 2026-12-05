@@ -5812,3 +5812,67 @@ def test_px4_change_heading_mc_vtol_and_fw_offline(caplog):
         assert "GUIDED_COURSE" in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_gimbal_yaw_lock_guard_and_retract_warning_offline(caplog):
+    """Tests PX4 YAW_LOCK vs yaw_in_earth_frame guard in set_gimbal_angles() and RETRACT no-op warning in set_gimbal_retract()."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent.append(m)
+                inject(ap.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+
+        # 1. Mismatched lock_yaw=True, yaw_in_earth_frame=False on PX4 clears YAW_LOCK and logs warning
+        sent.clear()
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.set_gimbal_angles(pitch=-30.0, yaw=15.0, lock_yaw=True, yaw_in_earth_frame=False, timeout_ack=1.0) is True
+        assert (int(sent[0].param5) & mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_LOCK) == 0
+        assert "PX4 uses YAW_LOCK alone" in caplog.text
+
+        # 2. Consistent lock_yaw=True, yaw_in_earth_frame=True on PX4 sets YAW_LOCK without warning
+        sent.clear()
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.set_gimbal_angles(pitch=-30.0, yaw=15.0, lock_yaw=True, yaw_in_earth_frame=True, timeout_ack=1.0) is True
+        assert (int(sent[0].param5) & mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_LOCK) != 0
+        assert "YAW_LOCK" not in caplog.text
+
+        # 3. set_gimbal_retract() on PX4 warns about unimplemented RETRACT flag
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.set_gimbal_retract(timeout_ack=1.0) is True
+        assert "GIMBAL_MANAGER_FLAGS_RETRACT" in caplog.text
+        assert "set_gimbal_neutral()" in caplog.text
+
+        # 4. ArduPilot set_gimbal_retract() logs no PX4 warning (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.set_gimbal_retract(timeout_ack=1.0) is True
+        assert "PX4" not in caplog.text
+    finally:
+        mav.close()

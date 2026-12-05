@@ -548,6 +548,9 @@ class _FlightControl(_System):
                 - For pure rate control (``pitch=NaN, yaw=NaN``), PX4's ``DO_GIMBAL_MANAGER_PITCHYAW`` replaces
                   ``NaN`` angles with ``0°``; ``pyMAVLinCS`` therefore sends ``GIMBAL_MANAGER_SET_ATTITUDE`` with
                   ``q=[NaN, NaN, NaN, NaN]`` and angular rates in rad/s on PX4.
+                - Like ArduPilot, PX4 ignores ``YAW_IN_EARTH_FRAME`` / ``YAW_IN_VEHICLE_FRAME`` and selects Earth vs
+                  vehicle yaw frame solely via ``GIMBAL_MANAGER_FLAGS_YAW_LOCK``. On PX4, ``YAW_LOCK`` is therefore
+                  set only when both ``lock_yaw`` and ``yaw_in_earth_frame`` are ``True``.
         """
         self.logger.debug("Setting Gimbal Angles..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -573,11 +576,12 @@ class _FlightControl(_System):
         if lock_pitch:
             flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_PITCH_LOCK
 
-        if is_ardupilot:
+        if is_ardupilot or is_px4:
             if lock_yaw != yaw_in_earth_frame:
                 self.logger.warning(
-                    "ArduPilot uses YAW_LOCK alone for Earth vs vehicle yaw frame (got lock_yaw=%s, yaw_in_earth_frame=%s); "
+                    "%s uses YAW_LOCK alone for Earth vs vehicle yaw frame (got lock_yaw=%s, yaw_in_earth_frame=%s); "
                     "using vehicle frame (YAW_LOCK=0)",
+                    "ArduPilot" if is_ardupilot else "PX4",
                     lock_yaw,
                     yaw_in_earth_frame,
                 )
@@ -654,6 +658,10 @@ class _FlightControl(_System):
 
         Returns:
             bool: ``True`` if ``COMMAND_ACK`` was accepted, ``False`` otherwise.
+
+        Note:
+            - **PX4 specifics**: PX4's built-in gimbal module does not implement ``GIMBAL_MANAGER_FLAGS_RETRACT``
+              (it is a no-op even when acknowledged as ``ACCEPTED``). Use :meth:`set_gimbal_neutral` instead on PX4.
         """
         self.logger.debug("Setting Gimbal Retract..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -669,6 +677,12 @@ class _FlightControl(_System):
 
         if target_system is None:
             target_system = self.master.target_system
+
+        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            self.logger.warning(
+                "PX4 gimbal module does not implement GIMBAL_MANAGER_FLAGS_RETRACT "
+                "(command may be acknowledged without moving the gimbal); use set_gimbal_neutral() instead"
+            )
 
         self.master.mav.command_long_send(
             target_system,
