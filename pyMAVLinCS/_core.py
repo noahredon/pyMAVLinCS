@@ -199,6 +199,7 @@ class _Core:
         self._all_heartbeat_mono: dict[int, float] = {}
         self._vehicle_heartbeats: dict[int, object] = {}
         self._gimbal_attitudes: dict[tuple[int, int], object] = {}
+        self._px4_gimbal_configured: set[tuple[int, int]] = set()
         self._param_counts: dict[tuple[int, int], int] = {}
         self._param_types: dict[tuple[int, int], dict[str, int]] = {}
         self._lost_systems: set[int] = set()
@@ -388,6 +389,7 @@ class _Core:
                 self._all_heartbeat_mono.clear()
                 self._vehicle_heartbeats.clear()
                 self._gimbal_attitudes.clear()
+                self._px4_gimbal_configured.clear()
                 self._param_counts.clear()
                 self._param_types.clear()
                 self._lost_systems.clear()
@@ -505,6 +507,7 @@ class _Core:
             self._all_heartbeat_mono.clear()
             self._vehicle_heartbeats.clear()
             self._gimbal_attitudes.clear()
+            self._px4_gimbal_configured.clear()
             self._param_counts.clear()
             self._param_types.clear()
             self._lost_systems.clear()

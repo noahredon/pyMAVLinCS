@@ -226,6 +226,127 @@ class _FlightControl(_System):
             self.logger.error("Landing gear command failed or refused (deploy=%s)", deploy)
         return bool(accepted)
 
+    def configure_gimbal_control(self,
+            primary: bool = True,
+            gimbal_device_id: int = 0,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
+        """Acquires or releases primary gimbal manager control via ``MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE``.
+
+        Required on **PX4** (``InputMavlinkGimbalV2``) before sending ``DO_GIMBAL_MANAGER_PITCHYAW`` or
+        ``GIMBAL_MANAGER_SET_ATTITUDE`` (otherwise PX4 returns ``MAV_RESULT_DENIED`` or ignores attitude
+        setpoints). Also useful after ``set_gimbal_target()``, which returns primary control to PX4's autopilot.
+
+        Args:
+            primary (bool): If ``True``, assigns this GCS/companion ``(source_system, source_component)`` as the
+                primary gimbal controller. If ``False``, releases primary control (``sysid = -3, compid = -3``).
+                Default: ``True``.
+            gimbal_device_id (int): Target gimbal device ID (``0`` = primary/all). Default: ``0``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. Default: ``3``.
+
+        Returns:
+            bool: ``True`` if ``COMMAND_ACK`` was accepted, ``False`` otherwise.
+        """
+        self.logger.debug("Configuring gimbal control (primary=%s, device=%s)..", primary, gimbal_device_id)
+        timeout_ack = kwargs.get('timeout_ack', 3)
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Impossible to configure gimbal control")
+            return False
+        if not self.allow_actions:
+            self.logger.warning("Actions not allowed: Impossible to configure gimbal control")
+            return False
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return False
+
+        if target_system is None:
+            target_system = self.master.target_system
+
+        sysid_primary = float(self.master.source_system) if primary else -3.0
+        compid_primary = float(self.master.source_component) if primary else -3.0
+
+        self.master.mav.command_long_send(
+            target_system,
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE,
+            0,  # confirmation
+            sysid_primary,   # param1: primary sysid (-3 = release)
+            compid_primary,  # param2: primary compid (-3 = release)
+            -1.0,            # param3: secondary sysid (-1 = unchanged)
+            -1.0,            # param4: secondary compid (-1 = unchanged)
+            0.0,             # param5: unused
+            0.0,             # param6: unused
+            float(int(gimbal_device_id)),  # param7: gimbal device ID
+        )
+        accepted = self.wait_command_ack(
+            command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE,
+            source_system=target_system,
+            timeout=timeout_ack,
+        )
+        key = (target_system, int(gimbal_device_id))
+        if accepted:
+            with self._link_lock:
+                if primary:
+                    self._px4_gimbal_configured.add(key)
+                else:
+                    self._px4_gimbal_configured.discard(key)
+            self.logger.info("Gimbal control configured (primary=%s)", primary)
+        elif accepted is None:
+            if self.mission_ended:
+                self.logger.critical("End of mission")
+            else:
+                self.logger.critical("Gimbal control configuration timed out")
+        else:
+            self.logger.error("Gimbal control configuration failed")
+        return bool(accepted)
+
+    def _send_gimbal_pitchyaw_with_px4_configure(
+        self,
+        target_system: int,
+        pitch: float,
+        yaw: float,
+        pitch_rate: float,
+        yaw_rate: float,
+        flags: int,
+        gimbal_device_id: int,
+        timeout_ack: float|None,
+        is_px4: bool,
+    ) -> bool|None:
+        """Sends ``DO_GIMBAL_MANAGER_PITCHYAW``; on PX4, auto-acquires primary control once on ``DENIED``."""
+        def _send_once():
+            self.master.mav.command_long_send(
+                target_system,
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+                0,
+                float(pitch),
+                float(yaw),
+                float(pitch_rate),
+                float(yaw_rate),
+                flags,
+                0,
+                int(gimbal_device_id),
+            )
+            return self.wait_command_ack(
+                command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+                source_system=target_system,
+                timeout=timeout_ack,
+            )
+
+        accepted = _send_once()
+        if accepted is False and is_px4:
+            self.logger.info("PX4 denied DO_GIMBAL_MANAGER_PITCHYAW; acquiring primary gimbal control and retrying..")
+            if self.configure_gimbal_control(
+                primary=True,
+                gimbal_device_id=gimbal_device_id,
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+            ):
+                accepted = _send_once()
+        return accepted
+
     def set_gimbal_target(self,
             latitude: float,
             longitude: float,
@@ -288,6 +409,10 @@ class _FlightControl(_System):
             timeout=timeout_ack
         )
         if accepted:
+            # On PX4, DO_SET_ROI_LOCATION transfers primary gimbal control back to the autopilot
+            with self._link_lock:
+                self._px4_gimbal_configured.discard((target_system, int(gimbal_device_id)))
+                self._px4_gimbal_configured.discard((target_system, 0))
             self.logger.info("Gimbal Target set")
         elif accepted is None: # End of mission or Timeout
             if self.mission_ended:
@@ -337,6 +462,15 @@ class _FlightControl(_System):
                 - ArduPilot ignores ``YAW_IN_EARTH_FRAME`` / ``YAW_IN_VEHICLE_FRAME`` and decides Earth vs vehicle
                   frame solely from ``GIMBAL_MANAGER_FLAGS_YAW_LOCK``. On ArduPilot, ``YAW_LOCK`` is therefore set
                   only when both ``lock_yaw`` and ``yaw_in_earth_frame`` are ``True``.
+            - **PX4 specifics**:
+
+                - PX4 requires primary gimbal control (``MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE``) before accepting
+                  ``DO_GIMBAL_MANAGER_PITCHYAW`` or ``GIMBAL_MANAGER_SET_ATTITUDE`` (and reclaims control after
+                  ``set_gimbal_target()``). ``pyMAVLinCS`` automatically acquires primary control on PX4 when
+                  needed (or you can call ``configure_gimbal_control()`` explicitly).
+                - For pure rate control (``pitch=NaN, yaw=NaN``), PX4's ``DO_GIMBAL_MANAGER_PITCHYAW`` replaces
+                  ``NaN`` angles with ``0°``; ``pyMAVLinCS`` therefore sends ``GIMBAL_MANAGER_SET_ATTITUDE`` with
+                  ``q=[NaN, NaN, NaN, NaN]`` and angular rates in rad/s on PX4.
         """
         self.logger.debug("Setting Gimbal Angles..")
         timeout_ack = kwargs.get('timeout_ack', 3)
@@ -353,7 +487,9 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        is_ardupilot = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
 
         # Construct bitmask flags
         flags = mavutil.mavlink.GIMBAL_MANAGER_FLAGS_ROLL_LOCK
@@ -379,17 +515,42 @@ class _FlightControl(_System):
         else:
             flags |= mavutil.mavlink.GIMBAL_MANAGER_FLAGS_YAW_IN_VEHICLE_FRAME
 
-        self.master.mav.command_long_send(
-            target_system,
-            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
-            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            0, float(pitch), float(yaw), float(pitch_rate), float(yaw_rate),
-            flags, 0, int(gimbal_device_id)
-        )
-        accepted = self.wait_command_ack(
-            command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            source_system=target_system,
-            timeout=timeout_ack
+        # PX4 rate-only control: DO_GIMBAL_MANAGER_PITCHYAW replaces NaN angles with 0 deg; use GIMBAL_MANAGER_SET_ATTITUDE
+        if is_px4 and math.isnan(pitch) and math.isnan(yaw):
+            key = (target_system, int(gimbal_device_id))
+            with self._link_lock:
+                has_control = key in self._px4_gimbal_configured
+            if not has_control:
+                if not self.configure_gimbal_control(
+                    primary=True,
+                    gimbal_device_id=gimbal_device_id,
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                ):
+                    return False
+            self.master.mav.gimbal_manager_set_attitude_send(
+                target_system,
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                flags,
+                int(gimbal_device_id),
+                [math.nan, math.nan, math.nan, math.nan],
+                math.nan,
+                math.radians(float(pitch_rate)),
+                math.radians(float(yaw_rate)),
+            )
+            self.logger.info("Gimbal angular rates set via GIMBAL_MANAGER_SET_ATTITUDE")
+            return True
+
+        accepted = self._send_gimbal_pitchyaw_with_px4_configure(
+            target_system=target_system,
+            pitch=pitch,
+            yaw=yaw,
+            pitch_rate=pitch_rate,
+            yaw_rate=yaw_rate,
+            flags=flags,
+            gimbal_device_id=gimbal_device_id,
+            timeout_ack=timeout_ack,
+            is_px4=is_px4,
         )
         if accepted:
             self.logger.info("Gimbal Angles set")
@@ -485,17 +646,17 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        self.master.mav.command_long_send(
-            target_system,
-            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
-            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            0, 0, 0, 0, 0,
-            mavutil.mavlink.GIMBAL_MANAGER_FLAGS_NEUTRAL, 0, int(gimbal_device_id)
-        )
-        accepted = self.wait_command_ack(
-            command=mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
-            source_system=target_system,
-            timeout=timeout_ack
+        is_px4 = (self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        accepted = self._send_gimbal_pitchyaw_with_px4_configure(
+            target_system=target_system,
+            pitch=0.0,
+            yaw=0.0,
+            pitch_rate=0.0,
+            yaw_rate=0.0,
+            flags=mavutil.mavlink.GIMBAL_MANAGER_FLAGS_NEUTRAL,
+            gimbal_device_id=gimbal_device_id,
+            timeout_ack=timeout_ack,
+            is_px4=is_px4,
         )
         if accepted:
             self.logger.info("Gimbal Neutral set")

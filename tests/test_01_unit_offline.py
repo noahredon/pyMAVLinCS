@@ -5281,3 +5281,114 @@ def test_px4_sensor_timestamp_matches_timesync_clock_offline():
             assert epoch_before <= ts <= epoch_after
     finally:
         mav.close()
+
+
+def test_px4_gimbal_configure_roi_and_rate_only_offline():
+    """Tests PX4 gimbal control acquisition (DO_GIMBAL_MANAGER_CONFIGURE), ROI handover recovery, and rate-only SET_ATTITUDE."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+        # Simulate PX4 InputMavlinkGimbalV2 primary controller state
+        primary = {"sysid": 0, "compid": 0}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def ack(cmd, result):
+            inject(ap.command_ack_encode(
+                cmd, result, 0, 0, mav.master.source_system, mav.master.source_component,
+            ).pack(ap))
+
+        def on_send(m):
+            mtype = m.get_type()
+            sent.append(m)
+            if mtype == "COMMAND_LONG":
+                if m.command == mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE:
+                    p1, p2 = int(round(m.param1)), int(round(m.param2))
+                    if p1 == -3 and p2 == -3:
+                        primary["sysid"], primary["compid"] = 0, 0
+                    elif 0 <= p1 <= 255 and 0 <= p2 <= 255:
+                        primary["sysid"], primary["compid"] = p1, p2
+                    ack(m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED)
+                elif m.command == mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
+                    if primary["sysid"] == mav.master.source_system and primary["compid"] == mav.master.source_component:
+                        ack(m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED)
+                    else:
+                        ack(m.command, mavutil.mavlink.MAV_RESULT_DENIED)
+            elif mtype == "COMMAND_INT" and m.command == mavutil.mavlink.MAV_CMD_DO_SET_ROI_LOCATION:
+                # PX4 InputMavlinkGimbalV2::_process_vehicle_roi() returns primary control to autopilot (1, 1)
+                primary["sysid"], primary["compid"] = 1, 1
+                ack(m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED)
+
+        mav.set_additional_send_callback(on_send)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+
+        # 1. First set_gimbal_angles() gets DENIED -> auto-configures primary control -> retries -> ACCEPTED
+        sent.clear()
+        assert mav.set_gimbal_angles(pitch=-45.0, yaw=10.0, timeout_ack=1.0) is True
+        cmds = [m.command for m in sent if m.get_type() == "COMMAND_LONG"]
+        assert cmds == [
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE,
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+        ]
+
+        # 2. Subsequent call succeeds directly without redundant CONFIGURE
+        sent.clear()
+        assert mav.set_gimbal_angles(pitch=-20.0, yaw=0.0, timeout_ack=1.0) is True
+        assert [m.command for m in sent] == [mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW]
+
+        # 3. set_gimbal_target() gives primary control back to PX4 autopilot; set_gimbal_neutral() auto-recovers
+        assert mav.set_gimbal_target(47.39, 8.54, 500.0, timeout_ack=1.0) is True
+        assert primary == {"sysid": 1, "compid": 1}
+        sent.clear()
+        assert mav.set_gimbal_neutral(timeout_ack=1.0) is True
+        cmds = [m.command for m in sent if m.get_type() == "COMMAND_LONG"]
+        assert cmds == [
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE,
+            mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+        ]
+
+        # 4. Rate-only (pitch=NaN, yaw=NaN) on PX4 uses GIMBAL_MANAGER_SET_ATTITUDE with q=[NaN]*4 and rad/s
+        sent.clear()
+        assert mav.set_gimbal_angles(pitch_rate=15.0, yaw_rate=-30.0, timeout_ack=1.0) is True
+        assert len(sent) == 1 and sent[0].get_type() == "GIMBAL_MANAGER_SET_ATTITUDE"
+        assert all(math.isnan(v) for v in sent[0].q)
+        assert math.isnan(sent[0].angular_velocity_x)
+        assert math.isclose(sent[0].angular_velocity_y, math.radians(15.0), abs_tol=1e-5)
+        assert math.isclose(sent[0].angular_velocity_z, math.radians(-30.0), abs_tol=1e-5)
+
+        # 5. After ROI handover, rate-only re-acquires primary control before GIMBAL_MANAGER_SET_ATTITUDE
+        assert mav.set_gimbal_target(47.39, 8.54, 500.0, timeout_ack=1.0) is True
+        sent.clear()
+        assert mav.set_gimbal_angles(pitch_rate=10.0, yaw_rate=0.0, timeout_ack=1.0) is True
+        assert [m.get_type() for m in sent] == ["COMMAND_LONG", "GIMBAL_MANAGER_SET_ATTITUDE"]
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_CONFIGURE
+
+        # 6. Explicit release via configure_gimbal_control(primary=False) sends (-3, -3)
+        sent.clear()
+        assert mav.configure_gimbal_control(primary=False, timeout_ack=1.0) is True
+        assert sent[0].param1 == -3.0 and sent[0].param2 == -3.0
+        assert primary == {"sysid": 0, "compid": 0}
+
+        # 7. ArduPilot rate-only still uses DO_GIMBAL_MANAGER_PITCHYAW directly (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        primary["sysid"], primary["compid"] = mav.master.source_system, mav.master.source_component
+        sent.clear()
+        assert mav.set_gimbal_angles(pitch_rate=15.0, yaw_rate=-30.0, timeout_ack=1.0) is True
+        assert len(sent) == 1 and sent[0].get_type() == "COMMAND_LONG"
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW
+    finally:
+        mav.close()
