@@ -1302,7 +1302,8 @@ class _Missions(_FlightControl):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Starts the uploaded mission using ``MAV_CMD_MISSION_START`` (currently implemented for ArduPilot).
+        """Starts the uploaded mission using ``MAV_CMD_MISSION_START`` (ArduPilot and PX4).
+        If the vehicle is disarmed, arms it automatically before sending ``MAV_CMD_MISSION_START``.
 
         Args:
             first_wp_tkoff (bool): Deprecated parameter retained only for backwards compatibility (do not use).
@@ -1313,9 +1314,12 @@ class _Missions(_FlightControl):
             bool: ``True`` if the mission started successfully, ``False`` otherwise.
 
         Note:
-            On **ArduPlane** (Fixed-Wing / QuadPlane), ``MAV_CMD_MISSION_START`` unconditionally returns
-            ``MAV_RESULT_ACCEPTED`` even if ``plane.set_mode(AUTO)`` fails internally; ``start_mission()``
-            therefore confirms the ``AUTO`` mode transition via ``wait_mode_changed()`` (when ``timeout != 0``).
+            - On **ArduPlane** (Fixed-Wing / QuadPlane), ``MAV_CMD_MISSION_START`` unconditionally returns
+              ``MAV_RESULT_ACCEPTED`` even if ``plane.set_mode(AUTO)`` fails internally; ``start_mission()``
+              therefore confirms the ``AUTO`` mode transition via ``wait_mode_changed()`` (when ``timeout != 0``).
+            - On **PX4**, ``MAV_CMD_MISSION_START`` requires a valid uploaded mission and does not arm automatically;
+              ``start_mission()`` arms first if needed, sends ``MAV_CMD_MISSION_START``, and confirms the ``MISSION``
+              (``AUTO.MISSION``) mode transition when ``timeout != 0``.
         """
         self.logger.info("Starting mission..")
         if first_wp_tkoff is not None:
@@ -1331,12 +1335,15 @@ class _Missions(_FlightControl):
             self.logger.error("Master object is not defined!")
             return False
 
-        if self.autopilot_int(source_system=target_system) != mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
-            self.logger.error("Start mission: Feature not implemented outside ArduPilot")
-            return False
-
         if target_system is None:
             target_system = self.master.target_system
+
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        if not is_ardupilot and not is_px4:
+            self.logger.error("Start mission: Feature not implemented for autopilot %s", autopilot)
+            return False
 
         if not self.motors_armed(source_system=target_system):
             armed = self.arm(
@@ -1363,9 +1370,13 @@ class _Missions(_FlightControl):
             timeout=timeout
         )
         if ack:
-            if any(self._is_vtol_and_fixed_wing(target_system)) and timeout != 0:
+            if is_ardupilot and any(self._is_vtol_and_fixed_wing(target_system)) and timeout != 0:
                 if not self.wait_mode_changed(mode="AUTO", source_system=target_system, timeout=timeout):
                     self.logger.error("Mission start ACK accepted on ArduPlane, but vehicle did not enter AUTO mode")
+                    return False
+            elif is_px4 and timeout != 0:
+                if not self.wait_mode_changed(mode="MISSION", source_system=target_system, timeout=timeout):
+                    self.logger.error("Mission start ACK accepted on PX4, but vehicle did not enter MISSION mode")
                     return False
             self.logger.info("Mission started")
         elif ack is None: # Mission end or timeout

@@ -390,3 +390,49 @@ def test_px4_land_live(px4_drone):
             px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
             px4_drone.wait_motors_disarmed(timeout=40)
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_start_mission_live(px4_drone):
+    """Verifies uploading and starting a mission on PX4 SITL via start_mission()."""
+    from pyMAVLinCS.mavtypes import MissionItem
+
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    gps = px4_drone.position_gps()
+    wp1_lat, wp1_lon = px4_drone.cartesian_to_geographic_point(gps.lat, gps.lon, 15.0, 0.0)
+    mission = [
+        MissionItem(
+            command=mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+            frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            x=gps.lat,
+            y=gps.lon,
+            z=10.0,
+            param4=math.nan,
+        ),
+        MissionItem(
+            command=mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+            frame=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            x=wp1_lat,
+            y=wp1_lon,
+            z=10.0,
+            param4=math.nan,
+        ),
+    ]
+    assert px4_drone.upload_mission(mission, timeout=10.0) is True
+
+    try:
+        # Ensure preflight checks pass before start_mission() auto-arms and starts the mission
+        deadline = time.monotonic() + 20.0
+        started = False
+        while time.monotonic() < deadline:
+            if px4_drone.start_mission(timeout=5):
+                started = True
+                break
+            time.sleep(0.5)
+        assert started is True
+        assert px4_drone.mode() == "MISSION"
+        assert px4_drone.wait_mission_item_reached(seq=0, timeout=25) is True
+    finally:
+        if px4_drone.motors_armed():
+            px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
+        px4_drone.clear_waypoints(timeout=5.0)
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

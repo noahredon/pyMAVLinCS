@@ -4855,3 +4855,67 @@ def test_px4_land_offline():
         assert sent == []
     finally:
         mav.close()
+
+
+def test_px4_start_mission_offline():
+    """Tests PX4 start_mission(): auto-arming, MAV_CMD_MISSION_START, MISSION mode confirmation, and denial."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent_cmds = []
+        scenario = {"mission_ack": mavutil.mavlink.MAV_RESULT_ACCEPTED, "enter_mission": True}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(main_mode: int, sub_mode: int, armed: bool):
+            base = mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (
+                mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED if armed else 0
+            )
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(px4.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                base, custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent_cmds.append(m.command)
+                if m.command == mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
+                    inject(px4.command_ack_encode(
+                        m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                        mav.master.source_system, mav.master.source_component,
+                    ).pack(px4))
+                    push_hb(4, 3, armed=True)  # LOITER armed
+                elif m.command == mavutil.mavlink.MAV_CMD_MISSION_START:
+                    inject(px4.command_ack_encode(
+                        m.command, scenario["mission_ack"], 0, 0,
+                        mav.master.source_system, mav.master.source_component,
+                    ).pack(px4))
+                    if scenario["mission_ack"] == mavutil.mavlink.MAV_RESULT_ACCEPTED and scenario["enter_mission"]:
+                        push_hb(4, 4, armed=True)  # AUTO.MISSION
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. Disarmed PX4 -> arms first, sends MISSION_START, confirms MISSION (4, 4) -> True
+        push_hb(4, 3, armed=False)
+        sent_cmds.clear()
+        assert mav.start_mission(timeout=1.0) is True
+        assert sent_cmds == [mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, mavutil.mavlink.MAV_CMD_MISSION_START]
+
+        # 2. Mission denied (e.g. no valid mission uploaded) -> returns False
+        scenario["mission_ack"] = mavutil.mavlink.MAV_RESULT_DENIED
+        push_hb(4, 3, armed=True)
+        assert mav.start_mission(timeout=1.0) is False
+
+        # 3. ACK accepted but PX4 does not enter MISSION mode -> returns False
+        scenario["mission_ack"] = mavutil.mavlink.MAV_RESULT_ACCEPTED
+        scenario["enter_mission"] = False
+        push_hb(4, 3, armed=True)
+        assert mav.start_mission(timeout=0.3) is False
+    finally:
+        mav.close()
