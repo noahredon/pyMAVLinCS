@@ -5651,3 +5651,63 @@ def test_px4_sensor_health_prearm_check_offline():
         assert mav.sensor_health().prearm_check is None
     finally:
         mav.close()
+
+
+def test_px4_set_actuator_and_set_servo_warning_offline(caplog):
+    """Tests set_actuator() (MAV_CMD_DO_SET_ACTUATOR) validation/encoding and PX4 warning in set_servo()."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent.append(m)
+                res = (
+                    mavutil.mavlink.MAV_RESULT_ACCEPTED
+                    if m.command == mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR
+                    else mavutil.mavlink.MAV_RESULT_UNSUPPORTED
+                )
+                inject(px4.command_ack_encode(
+                    m.command, res, 0, 0, mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+
+        mav.set_additional_send_callback(on_send)
+        inject(px4.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(px4))
+
+        # 1. Valid actuator channels 1 and 6 -> only target param set, other 5 are NaN, param7=0.0
+        sent.clear()
+        assert mav.set_actuator(1, 0.75, timeout_ack=1.0) is True
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR
+        assert math.isclose(sent[0].param1, 0.75, abs_tol=1e-5)
+        assert all(math.isnan(getattr(sent[0], f"param{i}")) for i in range(2, 7))
+        assert sent[0].param7 == 0.0
+
+        sent.clear()
+        assert mav.set_actuator(6, -1.0, timeout_ack=1.0) is True
+        assert math.isclose(sent[0].param6, -1.0, abs_tol=1e-5)
+        assert all(math.isnan(getattr(sent[0], f"param{i}")) for i in range(1, 6))
+
+        # 2. Invalid indices or out-of-range values rejected locally without sending
+        sent.clear()
+        for bad_idx, bad_val in ((0, 0.0), (7, 0.0), (True, 0.0), (1, 1.5), (1, -1.5), (1, math.nan), (1, True)):
+            assert mav.set_actuator(bad_idx, bad_val, timeout_ack=1.0) is False
+        assert sent == []
+
+        # 3. set_servo() on PX4 logs clear warning pointing to set_actuator()
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.set_servo(1, 1500, timeout_ack=1.0) is False
+        assert "set_actuator()" in caplog.text
+    finally:
+        mav.close()

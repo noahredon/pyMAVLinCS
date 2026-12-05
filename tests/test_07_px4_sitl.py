@@ -603,3 +603,10 @@ def test_px4_timesync_and_odometry_live(px4_drone):
         assert mono_before <= sent_ts["VISION_POSITION_ESTIMATE"] <= mono_after
     finally:
         px4_drone.set_additional_send_callback(prev_cb)
+
+
+def test_px4_set_actuator_live(px4_drone):
+    """Verifies set_actuator() (MAV_CMD_DO_SET_ACTUATOR) is accepted by PX4 SITL."""
+    assert px4_drone.set_actuator(1, 0.5, timeout_ack=3) is True
+    assert px4_drone.set_actuator(6, -1.0, timeout_ack=3) is True
+    assert px4_drone.set_actuator(1, 0.0, timeout_ack=3) is True

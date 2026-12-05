@@ -36,6 +36,7 @@ class _FlightControl(_System):
               actuators and ``0`` turns off the PWM output.
             - On **ArduPilot**, ``MAV_CMD_DO_SET_SERVO`` only controls channels whose ``SERVOn_FUNCTION`` is
               ``0`` (Disabled), ``1`` (RCPassThru), or another compatible auxiliary function.
+            - On **PX4**, ``MAV_CMD_DO_SET_SERVO`` is not supported; use ``set_actuator()`` instead.
         """
         self.logger.debug("Setting servo..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -54,6 +55,10 @@ class _FlightControl(_System):
 
         if target_system is None:
             target_system = self.master.target_system
+        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            self.logger.warning(
+                "PX4 does not support MAV_CMD_DO_SET_SERVO; use set_actuator() (MAV_CMD_DO_SET_ACTUATOR) instead"
+            )
         self.master.mav.command_long_send(
             target_system, # target_system
             mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
@@ -77,6 +82,78 @@ class _FlightControl(_System):
                 self.logger.critical("Servo setting timed out")
         else: # Refused
             self.logger.error("Servo setting failed")
+        return bool(accepted)
+
+    def set_actuator(self,
+            actuator_index: int,
+            value: float,
+            target_system: int|None = None,
+            **kwargs
+        ) -> bool:
+        """Sets an auxiliary actuator output using ``MAV_CMD_DO_SET_ACTUATOR`` (PX4 / MAVLink common).
+
+        Targets PX4 logical actuator channels (``actuator_index`` in ``1``..``6``),
+        leaving the other 5 channels unchanged (sent as ``NaN``).
+
+        Args:
+            actuator_index (int): Actuator set channel index in ``[1, 6]``.
+            value (float): Normalized actuator output in ``[-1.0, 1.0]``.
+            target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **timeout_ack (float|None): ``COMMAND_ACK`` wait timeout in seconds. Default: ``2``.
+
+        Returns:
+            bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
+
+        Note:
+            - On **PX4**, assign the desired physical output (PWM, DShot, CAN) to
+              ``Peripheral_via_Actuator_Set1..6`` in QGroundControl / output configuration parameters.
+            - On **ArduPilot**, use ``set_servo()`` (``MAV_CMD_DO_SET_SERVO``) for PWM outputs.
+        """
+        self.logger.debug("Setting actuator %s to %s..", actuator_index, value)
+        timeout_ack = kwargs.get('timeout_ack', 2)
+        if self.mission_ended:
+            self.logger.critical("Mission stopped: Impossible to set actuator")
+            return False
+        if not self.allow_actions:
+            self.logger.warning("Actions not allowed: Impossible to set actuator")
+            return False
+        if isinstance(actuator_index, bool) or not isinstance(actuator_index, int) or not (1 <= actuator_index <= 6):
+            self.logger.error("Invalid actuator_index: %s (must be an int in [1, 6])", actuator_index)
+            return False
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not (-1.0 <= value <= 1.0):
+            self.logger.error("Invalid actuator value: %s (must be a finite number in [-1.0, 1.0])", value)
+            return False
+        if self.master is None:
+            self.logger.error("Master object is not defined!")
+            return False
+
+        if target_system is None:
+            target_system = self.master.target_system
+
+        params = [math.nan] * 6
+        params[actuator_index - 1] = float(value)
+        self.master.mav.command_long_send(
+            target_system,
+            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+            mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR,
+            0,  # confirmation
+            params[0], params[1], params[2], params[3], params[4], params[5],
+            0.0,  # param7: actuator group index (0 = primary set 1..6)
+        )
+        accepted = self.wait_command_ack(
+            command=mavutil.mavlink.MAV_CMD_DO_SET_ACTUATOR,
+            source_system=target_system,
+            timeout=timeout_ack,
+        )
+        if accepted:
+            self.logger.info("Actuator %s set to %s", actuator_index, value)
+        elif accepted is None:
+            if self.mission_ended:
+                self.logger.critical("End of mission")
+            else:
+                self.logger.critical("Actuator setting timed out")
+        else:
+            self.logger.error("Actuator setting failed")
         return bool(accepted)
 
     def release_parachute(self,
