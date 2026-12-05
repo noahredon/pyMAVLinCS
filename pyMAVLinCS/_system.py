@@ -154,6 +154,46 @@ class _System(_Core):
                 self._param_types.setdefault(param_key, {})[pid] = ptype
         return pid, ptype
 
+    _MAV_PARAM_ERROR_NAMES = {
+        0: "NO_ERROR",
+        1: "DOES_NOT_EXIST",
+        2: "VALUE_OUT_OF_RANGE",
+        3: "PERMISSION_DENIED",
+        4: "COMPONENT_NOT_FOUND",
+        5: "READ_ONLY",
+        6: "TYPE_UNSUPPORTED",
+        7: "TYPE_MISMATCH",
+        8: "READ_FAIL",
+    }
+
+    @classmethod
+    def _param_error_name(cls, code: int) -> str:
+        """Returns the MAVLink ``MAV_PARAM_ERROR`` name (including PX4 codes 6..8)."""
+        return cls._MAV_PARAM_ERROR_NAMES.get(int(code), f"UNKNOWN({code})")
+
+    def _match_param_error(self, msg, target_system: int, parameter: str) -> int|None:
+        """Returns the non-zero ``PARAM_ERROR.error`` code if ``msg`` rejects ``parameter`` for this GCS."""
+        if (
+            msg.get_type() != "PARAM_ERROR"
+            or msg.get_srcSystem() != target_system
+            or msg.get_srcComponent() != mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+        ):
+            return None
+        if msg.target_system not in (0, self.master.source_system):
+            return None
+        if msg.target_component not in (0, self.master.source_component):
+            return None
+        raw_pid = msg.param_id
+        pid = (
+            raw_pid.decode("ascii", errors="ignore").rstrip("\x00")
+            if isinstance(raw_pid, (bytes, bytearray))
+            else str(raw_pid).rstrip("\x00")
+        )
+        err = int(msg.error)
+        if pid == parameter and err != 0:
+            return err
+        return None
+
     def _decode_cached_param(self, param_key: tuple[int, int], name: str, raw_val: float, target_system: int) -> float:
         """Decodes a single cached wire value from ``master.param_state``."""
         is_px4 = self._is_px4_autopilot(target_system)
@@ -258,9 +298,13 @@ class _System(_Core):
             return math.nan
 
         is_px4 = self._is_px4_autopilot(target_system)
-        received = {"done": False, "value": math.nan}
+        received = {"done": False, "value": math.nan, "error": None}
 
         def _param_read_hook(_mavfile, msg):
+            err = self._match_param_error(msg, target_system, parameter)
+            if err is not None:
+                received["error"] = err
+                return
             if (
                 msg.get_type() == "PARAM_VALUE"
                 and msg.get_srcSystem() == target_system
@@ -286,6 +330,14 @@ class _System(_Core):
             while True:
                 if self.mission_ended:
                     self.logger.critical("Mission stopped: stop waiting for parameter %s", parameter)
+                    return math.nan
+
+                if received["error"] is not None:
+                    err_code = received["error"]
+                    self.logger.error(
+                        "Failed to read parameter %s: PARAM_ERROR %s (%s)",
+                        parameter, self._param_error_name(err_code), err_code,
+                    )
                     return math.nan
 
                 if received["done"]:
@@ -883,9 +935,13 @@ class _System(_Core):
             self.logger.info("Parameter request sent (no confirmation wait)")
             return True
 
-        confirmed = {"received": False, "value": math.nan}
+        confirmed = {"received": False, "value": math.nan, "error": None}
 
         def _param_set_hook(_mavfile, msg):
+            err = self._match_param_error(msg, target_system, parameter)
+            if err is not None:
+                confirmed["error"] = err
+                return
             if (
                 msg.get_type() == "PARAM_VALUE"
                 and msg.get_srcSystem() == target_system
@@ -913,6 +969,14 @@ class _System(_Core):
             while True:
                 if self.mission_ended:
                     self.logger.critical("Mission stopped: stop waiting for parameter %s confirmation", parameter)
+                    return False
+
+                if confirmed["error"] is not None:
+                    err_code = confirmed["error"]
+                    self.logger.error(
+                        "Parameter %s write refused: PARAM_ERROR %s (%s)",
+                        parameter, self._param_error_name(err_code), err_code,
+                    )
                     return False
 
                 if confirmed["received"]:

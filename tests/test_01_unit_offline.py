@@ -6314,3 +6314,72 @@ def test_px4_offboard_setpoint_debug_hint_offline(caplog):
         assert "OFFBOARD" not in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_param_error_fast_fail_offline(caplog):
+    """Tests PARAM_ERROR fast failure (including PX4 codes 6..8 and read-only echo race) in get_parameter() / write_parameter()."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        next_err = {"code": 1, "echo_same": False, "wrong_target": False}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            t = m.get_type()
+            if t in ("PARAM_REQUEST_READ", "PARAM_SET"):
+                pid = m.param_id if isinstance(m.param_id, bytes) else m.param_id.encode("ascii")
+                tgt_sys = 99 if next_err["wrong_target"] else mav.master.source_system
+                inject(px4.param_error_encode(
+                    tgt_sys, mav.master.source_component, pid, -1, next_err["code"],
+                ).pack(px4))
+                if next_err["echo_same"] and t == "PARAM_SET":
+                    # Simulate PX4 echoing current value right after PARAM_ERROR(READ_ONLY)
+                    inject(px4.param_value_encode(pid, m.param_value, m.param_type, 1, 0).pack(px4))
+                if next_err["wrong_target"] and t == "PARAM_REQUEST_READ":
+                    inject(px4.param_value_encode(pid, 42.0, mavutil.mavlink.MAV_PARAM_TYPE_REAL32, 1, 0).pack(px4))
+
+        mav.set_additional_send_callback(on_send)
+        inject(px4.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(px4))
+
+        # 1. get_parameter() fast-fails on DOES_NOT_EXIST (1) and PX4 READ_FAIL (8)
+        for code, name in ((1, "DOES_NOT_EXIST"), (8, "READ_FAIL")):
+            next_err.update(code=code, echo_same=False, wrong_target=False)
+            caplog.clear()
+            t0 = time.monotonic()
+            with caplog.at_level("ERROR"):
+                val = mav.get_parameter("NO_PARAM", timeout=3.0, retry_timeout=1.0)
+            assert math.isnan(val)
+            assert (time.monotonic() - t0) < 0.5
+            assert name in caplog.text
+
+        # 2. write_parameter() returns False on READ_ONLY (5) even when PX4 echoes identical PARAM_VALUE
+        next_err.update(code=5, echo_same=True, wrong_target=False)
+        caplog.clear()
+        with caplog.at_level("ERROR"):
+            ok = mav.write_parameter("RO_PARAM", 1.0, param_type=mavutil.mavlink.MAV_PARAM_TYPE_REAL32, timeout_ack=3.0)
+        assert ok is False
+        assert "READ_ONLY" in caplog.text
+
+        # 3. PX4 codes 6 (TYPE_UNSUPPORTED) and 7 (TYPE_MISMATCH) decode cleanly and fail fast
+        for code, name in ((6, "TYPE_UNSUPPORTED"), (7, "TYPE_MISMATCH")):
+            next_err.update(code=code, echo_same=True, wrong_target=False)
+            caplog.clear()
+            with caplog.at_level("ERROR"):
+                ok = mav.write_parameter("TYPED_PARAM", 1.0, param_type=mavutil.mavlink.MAV_PARAM_TYPE_REAL32, timeout_ack=3.0)
+            assert ok is False
+            assert name in caplog.text
+
+        # 4. PARAM_ERROR addressed to another GCS is ignored
+        next_err.update(code=1, echo_same=False, wrong_target=True)
+        assert math.isclose(mav.get_parameter("OTHER_GCS", timeout=2.0), 42.0, abs_tol=1e-5)
+    finally:
+        mav.close()

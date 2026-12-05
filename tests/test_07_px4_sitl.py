@@ -769,3 +769,27 @@ def test_px4_mission_current_geofence_and_rally_live(px4_drone):
         px4_drone.clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_MISSION, timeout=5.0)
         px4_drone.clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_FENCE, timeout=5.0)
         px4_drone.clear_waypoints(mission_type=mavutil.mavlink.MAV_MISSION_TYPE_RALLY, timeout=5.0)
+
+
+def test_px4_param_error_live(px4_drone):
+    """Verifies PARAM_ERROR fast-fail on PX4 SITL for unknown param, type mismatch (7), and unsupported type (6)."""
+    # 1. Unknown parameter fails fast via PARAM_ERROR(DOES_NOT_EXIST) instead of waiting for 5s timeout
+    t0 = time.monotonic()
+    assert math.isnan(px4_drone.get_parameter("NO_SUCH_PARAM", timeout=5.0, retry_timeout=2.0))
+    assert (time.monotonic() - t0) < 1.5
+
+    # 2. Type mismatch (REAL32 on INT32 param NAV_DLL_ACT) fails fast even when value matches current value
+    cur = px4_drone.get_parameter("NAV_DLL_ACT", timeout=3.0)
+    assert not math.isnan(cur)
+    t0 = time.monotonic()
+    assert px4_drone.write_parameter(
+        "NAV_DLL_ACT", cur, param_type=mavutil.mavlink.MAV_PARAM_TYPE_REAL32, timeout_ack=5.0,
+    ) is False
+    assert (time.monotonic() - t0) < 1.5
+
+    # 3. Unsupported type (UINT8 on PX4) fails fast via PARAM_ERROR(TYPE_UNSUPPORTED=6)
+    t0 = time.monotonic()
+    assert px4_drone.write_parameter(
+        "NAV_DLL_ACT", int(cur), param_type=mavutil.mavlink.MAV_PARAM_TYPE_UINT8, timeout_ack=5.0,
+    ) is False
+    assert (time.monotonic() - t0) < 1.5
