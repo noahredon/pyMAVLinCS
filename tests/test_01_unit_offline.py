@@ -6076,3 +6076,74 @@ def test_px4_unsupported_commands_warnings_and_parachute_compid_offline(caplog):
         assert "PX4" not in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_do_follow_mc_and_fw_rejection_offline():
+    """Tests PX4 do_follow(): switches to FOLLOWME on MC, streams FOLLOW_TARGET, exits on mode change, and rejects FW/VTOL-FW."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        follower = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        leader = mavutil.mavlink.MAVLink(None, srcSystem=2, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        mode_cmds = []
+        follow_msgs = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(vtype: int, main_mode: int, sub_mode: int):
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(follower.heartbeat_encode(
+                vtype, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(follower))
+
+        def on_send(m):
+            mtype = m.get_type()
+            if mtype == "COMMAND_LONG":
+                src = leader if m.target_system == 2 else follower
+                if m.command == mavutil.mavlink.MAV_CMD_DO_SET_MODE:
+                    mode_cmds.append((int(m.param2), int(m.param3)))
+                    push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, int(m.param2), int(m.param3))
+                inject(src.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(src))
+            elif mtype == "FOLLOW_TARGET":
+                follow_msgs.append(m)
+                if len(follow_msgs) >= 2:
+                    # Leave FOLLOWME -> LOITER to verify clean exit
+                    push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3)
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. PX4 Multirotor enters FOLLOWME (4, 8), streams multiple FOLLOW_TARGET msgs, exits on mode change
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3)  # LOITER
+        inject(leader.global_position_int_encode(
+            1000, int(47.3977 * 1e7), int(8.5456 * 1e7), 500_000, 10_000, 200, -100, 0, 0,
+        ).pack(leader))
+        mav.do_follow(target_system=2)
+        assert mode_cmds == [(4, 8)]  # AUTO.FOLLOW_TARGET (FOLLOWME)
+        assert len(follow_msgs) == 2
+        assert follow_msgs[0].lat == int(47.3977 * 1e7)
+        assert math.isclose(follow_msgs[0].alt, 500.0, abs_tol=1e-3)
+        assert math.isclose(follow_msgs[0].vel[0], 2.0, abs_tol=1e-3)
+
+        # 2. PX4 Fixed-Wing and VTOL-in-FW are rejected without sending DO_SET_MODE
+        mode_cmds.clear()
+        push_hb(mavutil.mavlink.MAV_TYPE_FIXED_WING, 4, 3)
+        mav.do_follow(target_system=2)
+        assert mode_cmds == []
+
+        push_hb(mavutil.mavlink.MAV_TYPE_VTOL_TILTROTOR, 4, 3)
+        inject(follower.extended_sys_state_encode(
+            mavutil.mavlink.MAV_VTOL_STATE_FW, mavutil.mavlink.MAV_LANDED_STATE_IN_AIR,
+        ).pack(follower))
+        mav.do_follow_with_takeoff(target_system=2)
+        assert mode_cmds == []
+    finally:
+        mav.close()

@@ -665,3 +665,72 @@ def test_px4_change_heading_live(px4_drone):
         if px4_drone.motors_armed():
             px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_do_follow_live(px4_drone):
+    """Verifies PX4 multirotor enters FOLLOWME and streams FOLLOW_TARGET via do_follow() on live SITL."""
+    import threading
+
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    leader = mavutil.mavlink.MAVLink(None, srcSystem=2, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+    follow_sent = []
+    prev_cb = px4_drone._additional_send_callback
+
+    def inject_leader(pkt):
+        msg = px4_drone.master.mav.parse_char(pkt)
+        assert msg is not None
+        px4_drone.master.post_message(msg)
+        px4_drone.mavthread.push_msg(msg)
+
+    def on_send(m):
+        if m.get_type() == "COMMAND_LONG" and m.target_system == 2:
+            inject_leader(leader.command_ack_encode(
+                m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                px4_drone.master.source_system, px4_drone.master.source_component,
+            ).pack(leader))
+        elif m.get_type() == "FOLLOW_TARGET":
+            follow_sent.append(m)
+
+    try:
+        time.sleep(0.5)
+        assert px4_drone.takeoff(8.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+
+        gps = px4_drone.position_gps()
+        tgt_lat, tgt_lon = px4_drone.cartesian_to_geographic_point(gps.lat, gps.lon, 20.0, 0.0)
+        inject_leader(leader.global_position_int_encode(
+            1000, int(round(tgt_lat * 1e7)), int(round(tgt_lon * 1e7)),
+            int(round(gps.alt * 1000)), 0, 0, 0, 0, 0,
+        ).pack(leader))
+
+        px4_drone.set_additional_send_callback(on_send)
+        t = threading.Thread(target=px4_drone.do_follow, kwargs={"target_system": 2}, daemon=True)
+        t.start()
+
+        wait_deadline = time.monotonic() + 10.0
+        while time.monotonic() < wait_deadline and len(follow_sent) < 3:
+            inject_leader(leader.global_position_int_encode(
+                int((time.monotonic() * 1000) % 2**31),
+                int(round(tgt_lat * 1e7)), int(round(tgt_lon * 1e7)),
+                int(round(gps.alt * 1000)), 0, 0, 0, 0, 0,
+            ).pack(leader))
+            time.sleep(0.2)
+
+        assert px4_drone.mode() == "FOLLOWME"
+        assert len(follow_sent) >= 3
+
+        px4_drone.allow_actions = False
+        t.join(timeout=3.0)
+        assert not t.is_alive()
+    finally:
+        px4_drone.set_additional_send_callback(prev_cb)
+        px4_drone.allow_actions = True
+        if px4_drone.motors_armed():
+            px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

@@ -3608,15 +3608,32 @@ class _FlightControl(_System):
             self.logger.error("RTL failed")
         return bool(accepted)
 
+    def _can_follow(self) -> bool:
+        """Checks whether the connected vehicle supports ``FOLLOW`` (ArduPilot) or ``FOLLOWME`` (PX4 MC) mode."""
+        autopilot = self.autopilot_int()
+        if autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
+            return True
+        if autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            vtype = self.vehicle_type_int()
+            if vtype in self._COPTER_MAV_TYPES or (
+                vtype in self._VTOL_MAV_TYPES
+                and self.vtol_state() != mavutil.mavlink.MAV_VTOL_STATE_FW
+            ):
+                return True
+            self.logger.error("PX4 FOLLOWME mode is only supported on Multirotor / VTOL in MC state")
+            return False
+        self.logger.error("FOLLOW is only supported on ArduPilot and PX4 Multirotors")
+        return False
+
     def do_follow_with_takeoff(self, target_system: int):
-        """Follow a moving vehicle (+ takeoff). Works only on ArduPilot.
+        """Follow a moving vehicle (+ takeoff). Supported on ArduPilot and PX4 Multirotors.
 
         Args:
             target_system (int): MAVLink ID of the vehicle to follow.
 
         Note:
-            Takes off to 5 m and then delegates to ``do_follow()`` (requires ``FOLL_ENABLE = 1`` and
-            ``FOLL_SYSID = 0`` or the GCS ``source_system`` on the follower; see ``do_follow()``).
+            Takes off to 5 m and then delegates to :meth:`do_follow`. Make sure the vehicle is armed beforehand.
+            On ArduPilot, requires ``FOLL_ENABLE = 1`` and ``FOLL_SYSID = 0`` (or this GCS's ``source_system``) on the follower.
         """
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to follow")
@@ -3628,8 +3645,7 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return
 
-        if self.autopilot_int() != mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
-            self.logger.error("FOLLOW not possible outside ArduPilot")
+        if not self._can_follow():
             return
         takeoff_succeded = self.takeoff(altitude=5)
         if not takeoff_succeded:
@@ -3637,19 +3653,23 @@ class _FlightControl(_System):
         self.do_follow(target_system=target_system)
 
     def do_follow(self, target_system: int):
-        """Follow a moving vehicle. Works only on ArduPilot.
+        """Follow a moving vehicle using ``FOLLOW_TARGET``. Supported on ArduPilot and PX4 Multirotors.
 
         Args:
             target_system (int): MAVLink ID of the vehicle to follow.
 
         Note:
-            - Supported on **ArduPilot** only (requires ``FOLL_ENABLE = 1`` on the follower).
-            - Set ``FOLL_SYSID = 0`` (accept first sender) or to this GCS's ``source_system`` on the follower.
+            - **ArduPilot**: Switches to ``FOLLOW`` mode (requires ``FOLL_ENABLE = 1`` and ``FOLL_SYSID = 0`` or
+              this GCS's ``source_system`` on the follower).
+            - **PX4**: Supported on Multirotors (and VTOL in MC state); switches to ``FOLLOWME``
+              (``AUTO.FOLLOW_TARGET``) and streams ``FOLLOW_TARGET`` (``lat``, ``lon``, ``alt``, ``vel``).
+              The vehicle must already be armed/airborne (``FOLLOWME`` does not permit arming on PX4).
             - Acceleration is intentionally left unset since ``SCALED_IMU`` contains body-frame specific force
               (including gravity) rather than NED linear acceleration.
             - Blocks until ``mission_ended`` is ``True``, ``allow_actions`` becomes ``False``, or the vehicle
-              leaves ``FOLLOW`` mode. Exiting via ``mission_ended`` or ``allow_actions`` does not send a mode
-              change (switch mode explicitly afterwards if needed, e.g. ``set_mode("GUIDED")`` or ``land()``).
+              leaves ``FOLLOW`` / ``FOLLOWME`` mode. Exiting via ``mission_ended`` or ``allow_actions`` does not
+              send a mode change (switch mode explicitly afterwards if needed, e.g. ``set_mode("GUIDED")``,
+              ``set_mode("LOITER")``, or ``land()``).
         """
         self.logger.debug("Following..")
         if self.mission_ended:
@@ -3662,10 +3682,10 @@ class _FlightControl(_System):
             self.logger.error("Master object is not defined!")
             return
 
-        if self.autopilot_int() != mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
-            self.logger.critical("FOLLOW not possible outside ArduPilot")
+        if not self._can_follow():
             return
-        self.logger.info("Initializing FOLLOW..")
+        is_px4 = (self.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        self.logger.info("Initializing %s..", "FOLLOWME" if is_px4 else "FOLLOW")
 
         rate = max(10, self.data_init["pos_rate"]) # Minimum 10 Hz
         self.set_msg_rate(
@@ -3699,15 +3719,20 @@ class _FlightControl(_System):
             self.logger.critical("Mission stopped: follow stopped")
             return
 
-        mode_mapping = self.mode_mapping()
-        if mode_mapping is None or "FOLLOW" not in mode_mapping:
-            mode_id = 23 # Do not change; works on ArduCopter
+        if is_px4:
+            follow_mode_name = "FOLLOWME"
+            mod_changed = self.set_mode(mode=follow_mode_name)
         else:
-            mode_id = mode_mapping["FOLLOW"]
+            follow_mode_name = "FOLLOW"
+            mode_mapping = self.mode_mapping()
+            if mode_mapping is None or "FOLLOW" not in mode_mapping:
+                mode_id = 23 # Do not change; works on ArduCopter
+            else:
+                mode_id = mode_mapping["FOLLOW"]
+            mod_changed = self.set_mode(mode=mode_id)
 
-        mod_changed = self.set_mode(mode=mode_id)
         if not mod_changed:
-            self.logger.critical("Mission stopped: Mode isn't FOLLOW")
+            self.logger.critical("Mission stopped: Mode isn't %s", follow_mode_name)
             return
 
         self.logger.info("Follow started")
@@ -3716,8 +3741,8 @@ class _FlightControl(_System):
             if self.mission_ended or not self.allow_actions:
                 self.logger.critical("Mission stopped: follow stopped")
                 return
-            if self.custom_mode() != mode_id:
-                self.logger.error("Mode != FOLLOW: follow stopped")
+            if (self.mode() != follow_mode_name) if is_px4 else (self.custom_mode() != mode_id):
+                self.logger.error("Mode != %s: follow stopped", follow_mode_name)
                 return
 
             global_position_int = self.get_msg(
