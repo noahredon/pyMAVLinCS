@@ -179,13 +179,18 @@ def test_px4_arm_and_disarm(px4_drone):
     assert px4_drone.motors_armed() is False
 
     # Verify arming from a non-armable PX4 mode (LAND) automatically switches to LOITER first
+    # and sensor_health().prearm_check reflects armability (False in LAND, True in LOITER)
     assert px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4) is True
     assert px4_drone.mode() == "LAND"
+    time.sleep(1.2)
+    assert px4_drone.sensor_health().prearm_check is False
     assert px4_drone.arm(timeout_ack=3, timeout_arming=5) is True
     assert px4_drone.mode() == "LOITER"
     assert px4_drone.motors_armed() is True
     assert px4_drone.disarm(timeout_ack=3, timeout_disarming=5) is True
     assert px4_drone.motors_disarmed() is True
+    time.sleep(1.2)
+    assert px4_drone.sensor_health().prearm_check is True
 
 
 def test_px4_parameters_int32_and_float(px4_drone, tmp_path):

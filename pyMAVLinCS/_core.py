@@ -2295,8 +2295,10 @@ class _Core:
         Note:
             - Each boolean field is ``True`` if the sensor is present and healthy, ``False`` if present and unhealthy,
               or ``None`` if not present on the vehicle (or if no ``SYS_STATUS`` message has been received).
-            - For ``prearm_check``, also returns ``None`` when pre-arm checks are disabled
-              (``onboard_control_sensors_enabled`` bit cleared, e.g., ``ARMING_CHECK = 0`` on ArduPilot).
+            - For ``prearm_check``, on **ArduPilot** also returns ``None`` when pre-arm checks are disabled
+              (``onboard_control_sensors_enabled`` bit cleared, e.g., ``ARMING_CHECK = 0``). On **PX4**,
+              ``MAV_SYS_STATUS_PREARM_CHECK`` is only reported in ``onboard_control_sensors_health``
+              (never in ``present`` or ``enabled``), so ``prearm_check`` reflects ``bool(health & bit)`` directly.
         """
         m = self.get_msg(msg_type="SYS_STATUS", source_system=source_system)
         if m is None:
@@ -2318,11 +2320,15 @@ class _Core:
         present = int(m.onboard_control_sensors_present)
         enabled = int(m.onboard_control_sensors_enabled)
         health = int(m.onboard_control_sensors_health)
+        is_px4 = (self.autopilot_int(source_system=source_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4)
 
         def _check(bit: int, require_enabled: bool = False) -> bool|None:
             if not (present & bit) or (require_enabled and not (enabled & bit)):
                 return None
             return bool(health & bit)
+
+        prearm_bit = mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK
+        prearm_check = bool(health & prearm_bit) if is_px4 else _check(prearm_bit, require_enabled=True)
 
         return mavtypes.SensorHealth(
             gyro=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_GYRO),
@@ -2333,7 +2339,7 @@ class _Core:
             gps=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS),
             rc_receiver=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_RC_RECEIVER),
             battery=_check(mavutil.mavlink.MAV_SYS_STATUS_SENSOR_BATTERY),
-            prearm_check=_check(mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK, require_enabled=True),
+            prearm_check=prearm_check,
             present_flags=present,
             enabled_flags=enabled,
             health_flags=health,

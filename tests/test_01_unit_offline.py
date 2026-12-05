@@ -5616,3 +5616,38 @@ def test_px4_ekf_status_fallback_offline():
         assert math.isclose(ekf_ap.terrain_alt_variance, 0.05, abs_tol=1e-5)
     finally:
         mav.close()
+
+
+def test_px4_sensor_health_prearm_check_offline():
+    """Tests sensor_health().prearm_check on PX4 (health-bit only) vs ArduPilot (requires present+enabled)."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        prearm = mavutil.mavlink.MAV_SYS_STATUS_PREARM_CHECK
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        # 1. PX4: MAV_SYS_STATUS_PREARM_CHECK only set in health (not present/enabled)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        inject(ap.sys_status_encode(0, 0, prearm, 0, 12000, -1, 100, 0, 0, 0, 0, 0, 0).pack(ap))
+        assert mav.sensor_health().prearm_check is True
+        inject(ap.sys_status_encode(0, 0, 0, 0, 12000, -1, 100, 0, 0, 0, 0, 0, 0).pack(ap))
+        assert mav.sensor_health().prearm_check is False
+
+        # 2. ArduPilot: requires present & enabled (when cleared, returns None — zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_STANDBY,
+        ).pack(ap))
+        inject(ap.sys_status_encode(prearm, 0, prearm, 0, 12000, -1, 100, 0, 0, 0, 0, 0, 0).pack(ap))
+        assert mav.sensor_health().prearm_check is None
+    finally:
+        mav.close()
