@@ -4773,3 +4773,85 @@ def test_px4_change_altitude_amsl_and_rate_offline(caplog):
         assert sent == []
     finally:
         mav.close()
+
+
+def test_px4_land_offline():
+    """Tests PX4 land(): NAV_LAND command with NaN params, LAND and DESCEND mode handling, mode-abort, and Rover rejection."""
+    import threading
+
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+        scenario = {"ack": mavutil.mavlink.MAV_RESULT_ACCEPTED, "target_sub": 6, "abort_to_loiter": False}
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(vtype: int, main_mode: int, sub_mode: int, armed: bool):
+            base = mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (
+                mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED if armed else 0
+            )
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(px4.heartbeat_encode(
+                vtype, mavutil.mavlink.MAV_AUTOPILOT_PX4, base, custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG" and m.command == mavutil.mavlink.MAV_CMD_NAV_LAND:
+                sent.append(m)
+                inject(px4.command_ack_encode(
+                    m.command, scenario["ack"], 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+                if scenario["ack"] == mavutil.mavlink.MAV_RESULT_ACCEPTED:
+                    # Enter LAND (4, 6) or DESCEND (4, 20), then either disarm or abort to LOITER
+                    push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, scenario["target_sub"], armed=True)
+
+                    def finish():
+                        time.sleep(0.08)
+                        if scenario["abort_to_loiter"]:
+                            push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3, armed=True)
+                        else:
+                            push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, scenario["target_sub"], armed=False)
+
+                    threading.Thread(target=finish, daemon=True).start()
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. Standard PX4 landing -> NAV_LAND with NaN params, LAND (4, 6), auto-disarm -> True
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3, armed=True)
+        sent.clear()
+        assert mav.land(timeout_ack=1.0, timeout_set_mode=1.0, timeout_land=2.0) is True
+        assert len(sent) == 1
+        assert all(math.isnan(getattr(sent[0], f"param{i}")) for i in range(1, 8))
+
+        # 2. PX4 emergency fallback to DESCEND (4, 20) when local position is unavailable -> True
+        scenario["target_sub"] = 20
+        push_hb(mavutil.mavlink.MAV_TYPE_VTOL_TILTROTOR, 4, 3, armed=True)
+        assert mav.land(timeout_ack=1.0, timeout_set_mode=1.0, timeout_land=2.0) is True
+
+        # 3. Pilot overrides out of LAND into LOITER before disarm -> returns False
+        scenario["target_sub"] = 6
+        scenario["abort_to_loiter"] = True
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3, armed=True)
+        assert mav.land(timeout_ack=1.0, timeout_set_mode=1.0, timeout_land=2.0) is False
+
+        # 4. Refused NAV_LAND ACK -> returns False
+        scenario["abort_to_loiter"] = False
+        scenario["ack"] = mavutil.mavlink.MAV_RESULT_TEMPORARILY_REJECTED
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3, armed=True)
+        assert mav.land(timeout_ack=1.0, timeout_set_mode=1.0, timeout_land=2.0) is False
+
+        # 5. PX4 Rover is rejected safely without sending NAV_LAND
+        scenario["ack"] = mavutil.mavlink.MAV_RESULT_ACCEPTED
+        push_hb(mavutil.mavlink.MAV_TYPE_GROUND_ROVER, 4, 3, armed=True)
+        sent.clear()
+        assert mav.land(timeout_ack=1.0, timeout_set_mode=1.0, timeout_land=2.0) is False
+        assert sent == []
+    finally:
+        mav.close()

@@ -2718,15 +2718,18 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Perform an automated landing. Currently implemented only for ArduPilot.
+        """Perform an automated landing.
 
-        Automatically adapts the landing strategy to the vehicle type:
+        Automatically adapts the landing strategy to the autopilot and vehicle type:
 
         - **Multirotors (ArduCopter)**: Switches to ``LAND`` flight mode and waits for touchdown and disarm.
         - **VTOL / QuadPlane (ArduPlane)**: Switches to ``QLAND`` flight mode (vertical descent) and waits for touchdown and disarm.
           Detected via ``MAV_TYPE_VTOL_*`` or a non-undefined ``EXTENDED_SYS_STATE.vtol_state`` (for QuadPlanes reporting ``MAV_TYPE_FIXED_WING``).
         - **Fixed-Wing (ArduPlane)**: Triggers the mission landing sequence via ``do_land_start()`` (``MAV_CMD_DO_LAND_START`` -> ``AUTO`` mode).
           If no ``MAV_CMD_DO_LAND_START`` sequence is present in the mission, falls back to ``AUTOLAND`` flight mode (ArduPlane 4.6+), then waits for touchdown and disarm.
+        - **PX4 (Multirotor / Fixed-Wing / VTOL)**: Sends ``MAV_CMD_NAV_LAND`` (which handles vertical landing,
+          automatic VTOL back-transition, and emergency fallback to ``DESCEND`` when local position is unavailable),
+          confirms entry into ``LAND`` / ``DESCEND``, and waits for touchdown and auto-disarm (``COM_DISARM_LAND``).
 
         Args:
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
@@ -2738,6 +2741,8 @@ class _FlightControl(_System):
             bool: Result of the operation.
 
         Note:
+            - On **PX4**, automatic disarm after touchdown depends on the ``COM_DISARM_LAND`` parameter (default: 2 s).
+              If ``COM_DISARM_LAND`` is disabled (``<= 0``), waiting for disarm will time out.
             - On Fixed-Wing (ArduPlane), mission-based landing requires a ``MAV_CMD_DO_LAND_START`` item followed by
               a landing sequence (ending with ``MAV_CMD_NAV_LAND``) in the uploaded mission. Without one, ``land()``
               falls back to ArduPlane's ``AUTOLAND`` mode (requires ArduPlane 4.6+, aircraft airborne, and a captured
@@ -2767,42 +2772,65 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        if self.autopilot_int(source_system=target_system) != mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
-            self.logger.error("Landing not implemented outside ArduPilot")
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_ardupilot = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        if not is_ardupilot and not is_px4:
+            self.logger.error("Landing not implemented for autopilot %s", autopilot)
             return False
         if self.vehicle_type_int(source_system=target_system) in self._ROVER_MAV_TYPES:
             self.logger.error("Landing is not supported on Rover/Boat vehicles (use loiter_here() or set_mode('HOLD') instead)")
             return False
 
-        is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system)
+        # PX4 AUTO.LAND = (4, 6), AUTO.DESCEND = (4, 20) (force-fallback when local position is unavailable)
+        px4_land_modes = ((4, 6), (4, 20))
 
-        if is_vtol:
-            expected_mode = "QLAND"
-            if not self.set_mode(
-                mode=expected_mode,
-                target_system=target_system,
-                timeout_ack=timeout_ack,
-                timeout_set_mode=timeout_set_mode
-            ):
-                self.logger.critical("Landing failed")
-                return False
-        elif is_fixed_wing:
-            if self.do_land_start(target_system=target_system, timeout_ack=timeout_ack):
-                expected_mode = "AUTO"
-                if timeout_set_mode != 0:
-                    if not self.wait_mode_changed(
-                        mode=expected_mode,
-                        source_system=target_system,
-                        timeout=timeout_set_mode
-                    ):
-                        self.logger.critical("Landing failed: vehicle did not enter AUTO mode after DO_LAND_START")
-                        return False
-            else:
+        if is_px4:
+            expected_mode = "LAND/DESCEND"
+            self.master.mav.command_long_send(
+                target_system,
+                mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1,
+                mavutil.mavlink.MAV_CMD_NAV_LAND,
+                0,  # confirmation
+                math.nan, math.nan, math.nan, math.nan,  # param1-4 (abort alt, land mode, unused, yaw)
+                math.nan, math.nan, math.nan,  # param5-7 (lat, lon, alt: land at current position)
+            )
+            accepted = self.wait_command_ack(
+                command=mavutil.mavlink.MAV_CMD_NAV_LAND,
+                source_system=target_system,
+                timeout=timeout_ack,
+            )
+            if accepted is None:
                 if self.mission_ended:
-                    self.logger.critical("Mission stopped: Unable to land")
-                    return False
-                self.logger.warning("DO_LAND_START unavailable or refused: falling back to AUTOLAND mode..")
-                expected_mode = "AUTOLAND"
+                    self.logger.critical("End of mission")
+                else:
+                    self.logger.critical("Landing failed: ack timeout")
+                return False
+            elif not accepted:
+                self.logger.error("Landing failed: refused")
+                return False
+
+            if timeout_set_mode != 0:
+                mode_deadline = None if timeout_set_mode is None else (time.monotonic() + float(timeout_set_mode))
+                while True:
+                    if self.mission_ended:
+                        self.logger.critical("Mission stopped: stopping wait for LAND mode")
+                        return False
+                    cur_px4_mode = (
+                        self.custom_main_mode(source_system=target_system),
+                        self.custom_sub_mode(source_system=target_system),
+                    )
+                    if cur_px4_mode in px4_land_modes or self.motors_disarmed(source_system=target_system):
+                        break
+                    if mode_deadline is not None and time.monotonic() > mode_deadline:
+                        self.logger.critical("Landing failed: PX4 did not enter LAND or DESCEND mode")
+                        return False
+                    time.sleep(0.05)
+        else:
+            is_vtol, is_fixed_wing = self._is_vtol_and_fixed_wing(target_system)
+
+            if is_vtol:
+                expected_mode = "QLAND"
                 if not self.set_mode(
                     mode=expected_mode,
                     target_system=target_system,
@@ -2811,16 +2839,41 @@ class _FlightControl(_System):
                 ):
                     self.logger.critical("Landing failed")
                     return False
-        else:
-            expected_mode = "LAND"
-            if not self.set_mode(
-                mode=expected_mode,
-                target_system=target_system,
-                timeout_ack=timeout_ack,
-                timeout_set_mode=timeout_set_mode
-            ):
-                self.logger.critical("Landing failed")
-                return False
+            elif is_fixed_wing:
+                if self.do_land_start(target_system=target_system, timeout_ack=timeout_ack):
+                    expected_mode = "AUTO"
+                    if timeout_set_mode != 0:
+                        if not self.wait_mode_changed(
+                            mode=expected_mode,
+                            source_system=target_system,
+                            timeout=timeout_set_mode
+                        ):
+                            self.logger.critical("Landing failed: vehicle did not enter AUTO mode after DO_LAND_START")
+                            return False
+                else:
+                    if self.mission_ended:
+                        self.logger.critical("Mission stopped: Unable to land")
+                        return False
+                    self.logger.warning("DO_LAND_START unavailable or refused: falling back to AUTOLAND mode..")
+                    expected_mode = "AUTOLAND"
+                    if not self.set_mode(
+                        mode=expected_mode,
+                        target_system=target_system,
+                        timeout_ack=timeout_ack,
+                        timeout_set_mode=timeout_set_mode
+                    ):
+                        self.logger.critical("Landing failed")
+                        return False
+            else:
+                expected_mode = "LAND"
+                if not self.set_mode(
+                    mode=expected_mode,
+                    target_system=target_system,
+                    timeout_ack=timeout_ack,
+                    timeout_set_mode=timeout_set_mode
+                ):
+                    self.logger.critical("Landing failed")
+                    return False
 
         if timeout_land == 0:
             self.logger.warning("Null timeout: not waiting for landing")
@@ -2838,8 +2891,16 @@ class _FlightControl(_System):
                 self.logger.info("Drone disarmed: stopping wait for landing")
                 return True
 
-            if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
+            if is_ardupilot:
                 if self.mode(source_system=target_system) != expected_mode:
+                    self.logger.error("Mode changed: stopping wait for landing")
+                    return False
+            elif is_px4:
+                cur_px4_mode = (
+                    self.custom_main_mode(source_system=target_system),
+                    self.custom_sub_mode(source_system=target_system),
+                )
+                if cur_px4_mode not in px4_land_modes:
                     self.logger.error("Mode changed: stopping wait for landing")
                     return False
 

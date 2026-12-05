@@ -367,3 +367,26 @@ def test_px4_change_altitude_live(px4_drone):
         px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
         assert px4_drone.wait_motors_disarmed(timeout=40) is True
         px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
+
+
+def test_px4_land_live(px4_drone):
+    """Verifies PX4 land() via MAV_CMD_NAV_LAND and automatic disarm on live SITL."""
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    try:
+        time.sleep(0.5)
+        assert px4_drone.takeoff(8.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+        assert px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=40) is True
+        assert px4_drone.motors_disarmed() is True
+        assert px4_drone.landed_state() == mavutil.mavlink.MAV_LANDED_STATE_ON_GROUND
+    finally:
+        if px4_drone.motors_armed():
+            px4_drone.set_mode("LAND", timeout_ack=3, timeout_set_mode=4)
+            px4_drone.wait_motors_disarmed(timeout=40)
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)
