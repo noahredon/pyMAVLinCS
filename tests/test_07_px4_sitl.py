@@ -612,6 +612,12 @@ def test_px4_set_actuator_live(px4_drone):
     assert px4_drone.set_actuator(1, 0.0, timeout_ack=3) is True
 
 
+def test_px4_change_speed_live(px4_drone):
+    """Verifies change_speed() (set cruise speed + reset with speed=-1.0) is accepted by PX4 SITL."""
+    assert px4_drone.change_speed(6.0, speed_type=mavutil.mavlink.SPEED_TYPE_GROUNDSPEED, timeout_ack=3) is True
+    assert px4_drone.change_speed(-1.0, timeout_ack=3) is True
+
+
 def test_px4_change_heading_live(px4_drone):
     """Verifies PX4 multirotor change_heading() rotates yaw in LOITER (absolute + relative) on live SITL."""
     def angular_diff_deg(a: float, b: float) -> float:

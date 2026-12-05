@@ -5876,3 +5876,71 @@ def test_px4_gimbal_yaw_lock_guard_and_retract_warning_offline(caplog):
         assert "PX4" not in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_change_speed_warnings_offline(caplog):
+    """Tests PX4 change_speed() warnings for CLIMB/DESCENT speed types, FW GROUNDSPEED, and MC AIRSPEED."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(vtype: int, autopilot: int = mavutil.mavlink.MAV_AUTOPILOT_PX4):
+            inject(px4.heartbeat_encode(
+                vtype, autopilot, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG" and m.command == mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED:
+                sent.append(m)
+                inject(px4.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. PX4 Multirotor: GROUNDSPEED clean; CLIMB_SPEED & AIRSPEED warn
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_speed(8.0, speed_type=mavutil.mavlink.SPEED_TYPE_GROUNDSPEED, timeout_ack=1.0) is True
+        assert caplog.text == ""
+
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_speed(3.0, speed_type=mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, timeout_ack=1.0) is True
+        assert "CLIMB_SPEED/DESCENT_SPEED" in caplog.text
+
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_speed(8.0, speed_type=mavutil.mavlink.SPEED_TYPE_AIRSPEED, timeout_ack=1.0) is True
+        assert "FlightModeManager" in caplog.text
+
+        # 2. PX4 Fixed-Wing: AIRSPEED clean; GROUNDSPEED warns
+        push_hb(mavutil.mavlink.MAV_TYPE_FIXED_WING)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_speed(18.0, speed_type=mavutil.mavlink.SPEED_TYPE_AIRSPEED, timeout_ack=1.0) is True
+        assert caplog.text == ""
+
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_speed(18.0, speed_type=mavutil.mavlink.SPEED_TYPE_GROUNDSPEED, timeout_ack=1.0) is True
+        assert "FixedWingModeManager" in caplog.text
+
+        # 3. ArduCopter CLIMB_SPEED still works without PX4 warning (zero regression)
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, autopilot=mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_speed(3.0, speed_type=mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, timeout_ack=1.0) is True
+        assert "PX4" not in caplog.text
+    finally:
+        mav.close()

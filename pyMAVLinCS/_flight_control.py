@@ -1663,6 +1663,11 @@ class _FlightControl(_System):
               ``SPEED_TYPE_AIRSPEED`` with ``speed`` inside ``[AIRSPEED_MIN, AIRSPEED_MAX]``.
             - On **ArduPilot Rover / Boat**, ``speed`` must be strictly positive (``> 0``), ``throttle`` is ignored,
               and ``SPEED_TYPE_CLIMB_SPEED`` / ``SPEED_TYPE_DESCENT_SPEED`` are not supported.
+            - On **PX4**, ``MAV_CMD_DO_CHANGE_SPEED`` resets Navigator's cruising speed to default whenever
+              ``speed <= 0`` (e.g. ``-1.0`` or ``-2.0``), and applies ``throttle`` (or resets cruising throttle) in that
+              case. ``SPEED_TYPE_CLIMB_SPEED`` and ``SPEED_TYPE_DESCENT_SPEED`` are not supported by PX4. Use
+              ``SPEED_TYPE_AIRSPEED`` on PX4 Fixed-Wing/VTOL (required by ``FixedWingModeManager``) and
+              ``SPEED_TYPE_GROUNDSPEED`` on PX4 Multirotors (required by ``FlightModeManager``).
         """
         self.logger.debug("Sending speed change command (speed=%s, type=%s, throttle=%s, rate=%s)..", speed, speed_type, throttle, rate)
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1699,7 +1704,9 @@ class _FlightControl(_System):
         if target_system is None:
             target_system = self.master.target_system
 
-        is_on_ardupilot = bool(self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        autopilot = self.autopilot_int(source_system=target_system)
+        is_on_ardupilot = bool(autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        is_on_px4 = bool(autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
         vtype = self.vehicle_type_int(source_system=target_system)
         is_copter = bool(vtype in self._COPTER_MAV_TYPES)
         is_rover = bool(vtype in self._ROVER_MAV_TYPES)
@@ -1757,6 +1764,23 @@ class _FlightControl(_System):
                 if speed <= 0:
                     self.logger.error("On ArduPilot Rover/Boat, target speed must be strictly positive (got %s)", speed)
                     return False
+
+            if is_on_px4:
+                if speed_type in (mavutil.mavlink.SPEED_TYPE_CLIMB_SPEED, mavutil.mavlink.SPEED_TYPE_DESCENT_SPEED):
+                    self.logger.warning(
+                        "PX4 does not support CLIMB_SPEED/DESCENT_SPEED in DO_CHANGE_SPEED; "
+                        "Navigator treats speed as horizontal cruise speed"
+                    )
+                elif is_plane and speed > 0 and speed_type == mavutil.mavlink.SPEED_TYPE_GROUNDSPEED:
+                    self.logger.warning(
+                        "PX4 FixedWingModeManager requires SPEED_TYPE_AIRSPEED (0) on Fixed-Wing/VTOL; "
+                        "SPEED_TYPE_GROUNDSPEED is ignored in ALTCTL/POSCTL"
+                    )
+                elif is_copter and speed > 0 and speed_type == mavutil.mavlink.SPEED_TYPE_AIRSPEED:
+                    self.logger.warning(
+                        "PX4 FlightModeManager requires SPEED_TYPE_GROUNDSPEED (1) for multirotor cruise speed override; "
+                        "SPEED_TYPE_AIRSPEED is ignored by FlightModeManager"
+                    )
 
             # On ArduPlane, SPEED_TYPE_GROUNDSPEED does not ignore speed=-1.0 before checking throttle;
             # using SPEED_TYPE_AIRSPEED when speed==-1.0 ensures only throttle_cruise is updated.
