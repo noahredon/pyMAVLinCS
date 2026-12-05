@@ -129,6 +129,16 @@ def test_px4_telemetry_and_modes(px4_drone):
     angles = px4_drone.angles()
     assert not math.isnan(angles.roll) and not math.isnan(angles.pitch) and not math.isnan(angles.yaw)
 
+    # PX4 streams ESTIMATOR_STATUS -> ekf_status() fallback must return valid flags and ratios
+    px4_drone.set_msg_rate("ESTIMATOR_STATUS", 5, timeout_ack=2)
+    ekf_deadline = time.monotonic() + 5.0
+    ekf = px4_drone.ekf_status()
+    while math.isnan(ekf.flags) and time.monotonic() < ekf_deadline:
+        time.sleep(0.1)
+        ekf = px4_drone.ekf_status()
+    assert not math.isnan(ekf.flags) and int(ekf.flags) > 0
+    assert not math.isnan(ekf.velocity_variance) and not math.isnan(ekf.pos_horiz_variance)
+
     mapping = px4_drone.mode_mapping()
     assert isinstance(mapping, dict)
     for expected_mode in ("STABILIZED", "ALTCTL", "POSCTL", "LOITER", "MISSION", "RTL", "LAND", "OFFBOARD", "ORBIT", "PRECLAND", "DESCEND"):

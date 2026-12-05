@@ -5577,3 +5577,42 @@ def test_px4_wind_cov_fallback_offline():
         assert math.isclose(w_ap.speed_z, 0.25, abs_tol=1e-4)
     finally:
         mav.close()
+
+
+def test_px4_ekf_status_fallback_offline():
+    """Tests ekf_status() fallback to MAVLink common ESTIMATOR_STATUS (PX4) and priority of ArduPilot EKF_STATUS_REPORT."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        # Before any message -> all NaN
+        ekf0 = mav.ekf_status()
+        assert math.isnan(ekf0.flags) and math.isnan(ekf0.velocity_variance)
+
+        # PX4 ESTIMATOR_STATUS fallback
+        inject(ap.estimator_status_encode(
+            1000, 0x001F, 0.12, 0.23, 0.34, 0.45, 0.56, 0.67, 0.8, 1.2,
+        ).pack(ap))
+        ekf_px4 = mav.ekf_status()
+        assert ekf_px4.flags == 0x001F
+        assert math.isclose(ekf_px4.velocity_variance, 0.12, abs_tol=1e-5)
+        assert math.isclose(ekf_px4.pos_horiz_variance, 0.23, abs_tol=1e-5)
+        assert math.isclose(ekf_px4.pos_vert_variance, 0.34, abs_tol=1e-5)
+        assert math.isclose(ekf_px4.compass_variance, 0.45, abs_tol=1e-5)
+        assert math.isclose(ekf_px4.terrain_alt_variance, 0.56, abs_tol=1e-5)
+
+        # ArduPilot EKF_STATUS_REPORT takes priority when present
+        inject(ap.ekf_status_report_encode(0x01FF, 0.01, 0.02, 0.03, 0.04, 0.05).pack(ap))
+        ekf_ap = mav.ekf_status()
+        assert ekf_ap.flags == 0x01FF
+        assert math.isclose(ekf_ap.velocity_variance, 0.01, abs_tol=1e-5)
+        assert math.isclose(ekf_ap.terrain_alt_variance, 0.05, abs_tol=1e-5)
+    finally:
+        mav.close()

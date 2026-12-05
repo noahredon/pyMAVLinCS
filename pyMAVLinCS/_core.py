@@ -1877,23 +1877,25 @@ class _Core:
         return bool(m.onboard_control_sensors_health & bit)
 
     def ekf_status(self, source_system: int|None = None) -> mavtypes.EkfStatus:
-        """EKF health flags and innovation variances.
+        """EKF health flags and innovation variance ratios from ``EKF_STATUS_REPORT`` (ArduPilot) or ``ESTIMATOR_STATUS`` (PX4).
 
         Args:
             source_system (int|None): MAVLink system ID of the device. Defaults to the master's ID.
 
         Returns:
             mavtypes.EkfStatus:
-                - flags (int|float): ``EKF_STATUS_FLAGS`` bitmask.
-                - velocity_variance (float): Velocity variance ratio.
-                - pos_horiz_variance (float): Horizontal position variance ratio.
-                - pos_vert_variance (float): Vertical position variance ratio.
-                - compass_variance (float): Compass variance ratio.
-                - terrain_alt_variance (float): Terrain altitude variance ratio.
+                - flags (int|float): ``EKF_STATUS_FLAGS`` (ArduPilot) or ``ESTIMATOR_STATUS_FLAGS`` (PX4) bitmask.
+                - velocity_variance (float): Velocity variance ratio (``vel_ratio`` on PX4).
+                - pos_horiz_variance (float): Horizontal position variance ratio (``pos_horiz_ratio`` on PX4).
+                - pos_vert_variance (float): Vertical position variance ratio (``pos_vert_ratio`` on PX4).
+                - compass_variance (float): Compass/heading variance ratio (``mag_ratio`` on PX4).
+                - terrain_alt_variance (float): Terrain/HAGL altitude variance ratio (``hagl_ratio`` on PX4).
 
         Note:
-            All returned values are ``NaN`` if no ``EKF_STATUS_REPORT`` message has been received.
-            Use ``set_msg_rate("EKF_STATUS_REPORT", rate)`` if your flight controller does not stream it by default.
+            - Prefers ArduPilot's ``EKF_STATUS_REPORT`` when available, and falls back to MAVLink common
+              ``ESTIMATOR_STATUS`` (PX4).
+            - All returned values are ``NaN`` if neither message has been received. Use
+              ``set_msg_rate("EKF_STATUS_REPORT", rate)`` or ``set_msg_rate("ESTIMATOR_STATUS", rate)`` if needed.
         """
         m = self.get_msg(
             msg_type="EKF_STATUS_REPORT",
@@ -1907,6 +1909,19 @@ class _Core:
                 pos_vert_variance=float(m.pos_vert_variance),
                 compass_variance=float(m.compass_variance),
                 terrain_alt_variance=float(m.terrain_alt_variance),
+            )
+        m_est = self.get_msg(
+            msg_type="ESTIMATOR_STATUS",
+            source_system=source_system
+        )
+        if m_est:
+            return mavtypes.EkfStatus(
+                flags=int(m_est.flags),
+                velocity_variance=float(m_est.vel_ratio),
+                pos_horiz_variance=float(m_est.pos_horiz_ratio),
+                pos_vert_variance=float(m_est.pos_vert_ratio),
+                compass_variance=float(m_est.mag_ratio),
+                terrain_alt_variance=float(m_est.hagl_ratio),
             )
         return mavtypes.EkfStatus(
             flags=math.nan,
