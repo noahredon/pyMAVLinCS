@@ -66,6 +66,47 @@ class _Core:
         if hasattr(mavutil.mavlink, name)
     ))
 
+    # PX4 custom flight modes: name -> (base_mode, custom_main_mode, custom_sub_mode)
+    # Aligned with PX4 src/modules/commander/px4_custom_mode.h while preserving legacy pymavlink px4_map names.
+    _PX4_MODE_MAP: dict[str, tuple[int, int, int]] = {
+        "MANUAL":          (81, 1, 0),
+        "ALTCTL":          (81, 2, 0),
+        "POSCTL":          (81, 3, 0),
+        "ORBIT":           (81, 3, 1),   # Command-triggered (DO_ORBIT); read-only in DO_SET_MODE
+        "POSITION_SLOW":   (81, 3, 2),
+        "READY":           (29, 4, 1),
+        "TAKEOFF":         (29, 4, 2),
+        "LOITER":          (29, 4, 3),
+        "MISSION":         (29, 4, 4),
+        "RTL":             (29, 4, 5),
+        "LAND":            (29, 4, 6),
+        "RTGS":            (29, 4, 7),   # Legacy name kept for backward compatibility
+        "FOLLOWME":        (29, 4, 8),
+        "PRECLAND":        (29, 4, 9),
+        "VTOL_TAKEOFF":    (29, 4, 10),  # Command-triggered; read-only in DO_SET_MODE
+        "EXTERNAL1":       (29, 4, 11),
+        "EXTERNAL2":       (29, 4, 12),
+        "EXTERNAL3":       (29, 4, 13),
+        "EXTERNAL4":       (29, 4, 14),
+        "EXTERNAL5":       (29, 4, 15),
+        "EXTERNAL6":       (29, 4, 16),
+        "EXTERNAL7":       (29, 4, 17),
+        "EXTERNAL8":       (29, 4, 18),
+        "GUIDED_COURSE":   (29, 4, 19),
+        "DESCEND":         (29, 4, 20),  # Read-only fallback in DO_SET_MODE
+        "ACRO":            (65, 5, 0),
+        "OFFBOARD":        (29, 6, 0),
+        "STABILIZED":      (81, 7, 0),
+        "RATTITUDE":       (65, 8, 0),   # Legacy name kept for backward compatibility
+        "TERMINATION":     (29, 10, 0),  # Read-only in DO_SET_MODE
+        "ALTITUDE_CRUISE": (81, 11, 0),
+        "MANUAL_PARKING":  (81, 12, 0),
+    }
+    _PX4_MODE_BY_PAIR: dict[tuple[int, int], str] = {
+        (main_mode, sub_mode): name
+        for name, (_base, main_mode, sub_mode) in _PX4_MODE_MAP.items()
+    }
+
     def __init__(self,
             address: str,
             baud: int = 57600,
@@ -321,7 +362,7 @@ class _Core:
         mav_type = hb.type
         mav_autopilot = hb.autopilot
         if mav_autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4:
-            return mavutil.px4_map
+            return dict(self._PX4_MODE_MAP)
         if mav_type is None:
             return None
         if mav_autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA:
@@ -1469,6 +1510,13 @@ class _Core:
                     mode_map = self._resolve_ardupilot_mode_map(hb.type, by_name=False)
                     if mode_map and hb.custom_mode in mode_map:
                         return mode_map[hb.custom_mode]
+                elif (
+                    hb.autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4
+                    and (hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)
+                ):
+                    pair = ((hb.custom_mode & 0xFF0000) >> 16, (hb.custom_mode & 0xFF000000) >> 24)
+                    if pair in self._PX4_MODE_BY_PAIR:
+                        return self._PX4_MODE_BY_PAIR[pair]
                 return mavutil.mode_string_v10(hb)
             # Fallback: we check HIGH_LATENCY2
             high_latency2 = self.get_msg(
@@ -1480,6 +1528,11 @@ class _Core:
                     mode_map = self._resolve_ardupilot_mode_map(high_latency2.type, by_name=False)
                     if mode_map and high_latency2.custom_mode in mode_map:
                         return mode_map[high_latency2.custom_mode]
+                elif high_latency2.autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+                    # PX4 HIGH_LATENCY2 packs main_mode in low byte and sub_mode in high byte of uint16 custom_mode
+                    pair = (high_latency2.custom_mode & 0xFF, (high_latency2.custom_mode >> 8) & 0xFF)
+                    if pair in self._PX4_MODE_BY_PAIR:
+                        return self._PX4_MODE_BY_PAIR[pair]
                 return mavutil.mode_string_v10(high_latency2)
             return "UNKNOWN"
         elif float(mavutil.mavlink.WIRE_PROTOCOL_VERSION) == 0.9:
@@ -1514,6 +1567,8 @@ class _Core:
             source_system=source_system
         )
         if high_latency2:
+            if high_latency2.autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+                return int(high_latency2.custom_mode) << 16
             return high_latency2.custom_mode
         return math.nan
 

@@ -131,7 +131,7 @@ def test_px4_telemetry_and_modes(px4_drone):
 
     mapping = px4_drone.mode_mapping()
     assert isinstance(mapping, dict)
-    for expected_mode in ("STABILIZED", "ALTCTL", "POSCTL", "LOITER", "MISSION", "RTL", "LAND", "OFFBOARD"):
+    for expected_mode in ("STABILIZED", "ALTCTL", "POSCTL", "LOITER", "MISSION", "RTL", "LAND", "OFFBOARD", "ORBIT", "PRECLAND", "DESCEND"):
         assert expected_mode in mapping
 
     # Switch modes by name
@@ -462,6 +462,7 @@ def test_px4_loiter_here_live(px4_drone):
                 break
             time.sleep(0.1)
         assert (px4_drone.custom_main_mode(), px4_drone.custom_sub_mode()) == (3, 1)
+        assert px4_drone.mode() == "ORBIT"
 
         # 2. Default loiter_here() returns to AUTO.LOITER (4, 3)
         assert px4_drone.loiter_here(timeout_ack=3, timeout_set_mode=5) is True

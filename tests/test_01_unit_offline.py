@@ -5392,3 +5392,66 @@ def test_px4_gimbal_configure_roi_and_rate_only_offline():
         assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW
     finally:
         mav.close()
+
+
+def test_px4_mode_mapping_decode_and_high_latency2_offline():
+    """Tests up-to-date PX4 mode_mapping(), (main_mode, sub_mode) decoding in mode(), and HIGH_LATENCY2 fallback."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(main_mode: int, sub_mode: int):
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(px4.heartbeat_encode(
+                mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        # 1. All legacy + modern PX4 modes decode accurately (ORBIT/POSITION_SLOW no longer misreported as POSCTL)
+        expected_pairs = [
+            ((3, 0), "POSCTL"),
+            ((3, 1), "ORBIT"),
+            ((3, 2), "POSITION_SLOW"),
+            ((4, 3), "LOITER"),
+            ((4, 9), "PRECLAND"),
+            ((4, 10), "VTOL_TAKEOFF"),
+            ((4, 11), "EXTERNAL1"),
+            ((4, 18), "EXTERNAL8"),
+            ((4, 19), "GUIDED_COURSE"),
+            ((4, 20), "DESCEND"),
+            ((10, 0), "TERMINATION"),
+            ((11, 0), "ALTITUDE_CRUISE"),
+            ((12, 0), "MANUAL_PARKING"),
+        ]
+        for (main_m, sub_m), name in expected_pairs:
+            push_hb(main_m, sub_m)
+            assert mav.mode() == name
+            assert mav.custom_main_mode() == main_m
+            assert mav.custom_sub_mode() == sub_m
+
+        mapping = mav.mode_mapping()
+        assert mapping is not None
+        for (_pair, name) in expected_pairs:
+            assert name in mapping
+
+        # 2. HIGH_LATENCY2 fallback (no HEARTBEAT): uint16 custom_mode = (sub_mode << 8) | main_mode
+        mav._vehicle_heartbeats.clear()
+        mav.master.messages.pop("HEARTBEAT", None)
+        mav.master.sysid_state[1].messages.pop("HEARTBEAT", None)
+        hl2_orbit = (1 << 8) | 3  # ORBIT (main=3, sub=1)
+        inject(px4.high_latency2_encode(
+            0, mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            hl2_orbit, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ).pack(px4))
+        assert mav.mode() == "ORBIT"
+        assert mav.custom_main_mode() == 3
+        assert mav.custom_sub_mode() == 1
+    finally:
+        mav.close()
