@@ -5711,3 +5711,104 @@ def test_px4_set_actuator_and_set_servo_warning_offline(caplog):
         assert "set_actuator()" in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_change_heading_mc_vtol_and_fw_offline(caplog):
+    """Tests PX4 change_heading(): DO_REPOSITION on MC/VTOL-MC (abs + relative + warnings) and GUIDED_CHANGE_HEADING on FW/VTOL-FW."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        px4 = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def push_hb(vtype: int, main_mode: int, sub_mode: int):
+            custom = ((sub_mode & 0xFF) << 24) | ((main_mode & 0xFF) << 16)
+            inject(px4.heartbeat_encode(
+                vtype, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+                mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED,
+                custom, mavutil.mavlink.MAV_STATE_ACTIVE,
+            ).pack(px4))
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_INT":
+                sent.append(m)
+                inject(px4.command_ack_encode(
+                    m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                    mav.master.source_system, mav.master.source_component,
+                ).pack(px4))
+
+        mav.set_additional_send_callback(on_send)
+
+        # 1. PX4 Multirotor in LOITER: absolute heading delegates to DO_REPOSITION(yaw=rad, force_guided=False)
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 4, 3)  # AUTO.LOITER
+        sent.clear()
+        assert mav.change_heading(90.0, timeout_ack=1.0) is True
+        assert len(sent) == 1
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_REPOSITION
+        assert sent[0].param2 == 0.0  # force_guided=False
+        assert math.isclose(sent[0].param4, math.radians(90.0), abs_tol=1e-5)
+        assert sent[0].x == 2147483647 and sent[0].y == 2147483647 and math.isnan(sent[0].z)
+
+        # 2. PX4 Multirotor relative heading without heading telemetry fails cleanly
+        sent.clear()
+        assert mav.change_heading(45.0, relative=True, timeout_ack=1.0) is False
+        assert sent == []
+
+        # 3. PX4 Multirotor relative heading (CCW -45 deg from 100 deg -> 55 deg) + ignored-param warnings
+        inject(px4.vfr_hud_encode(0.0, 0.0, 100, 50, 10.0, 0.0).pack(px4))
+        sent.clear()
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_heading(45.0, relative=True, direction=-1, yaw_rate=30.0, timeout_ack=1.0) is True
+        assert len(sent) == 1 and sent[0].command == mavutil.mavlink.MAV_CMD_DO_REPOSITION
+        assert math.isclose(sent[0].param4, math.radians(55.0), abs_tol=1e-5)
+        assert "yaw_rate" in caplog.text
+
+        # Non-LOITER mode & absolute direction log warnings
+        push_hb(mavutil.mavlink.MAV_TYPE_QUADROTOR, 3, 0)  # POSCTL
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_heading(180.0, direction=1, timeout_ack=1.0) is True
+        assert "LOITER" in caplog.text and "direction" in caplog.text
+
+        # 4. PX4 VTOL switches strategy by EXTENDED_SYS_STATE.vtol_state (MC -> DO_REPOSITION, FW -> GUIDED_CHANGE_HEADING)
+        push_hb(mavutil.mavlink.MAV_TYPE_VTOL_TILTROTOR, 4, 3)  # LOITER
+        inject(px4.extended_sys_state_encode(
+            mavutil.mavlink.MAV_VTOL_STATE_MC, mavutil.mavlink.MAV_LANDED_STATE_IN_AIR,
+        ).pack(px4))
+        sent.clear()
+        assert mav.change_heading(270.0, timeout_ack=1.0) is True
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_DO_REPOSITION
+        assert math.isclose(sent[0].param4, math.radians(270.0), abs_tol=1e-5)
+
+        inject(px4.extended_sys_state_encode(
+            mavutil.mavlink.MAV_VTOL_STATE_FW, mavutil.mavlink.MAV_LANDED_STATE_IN_AIR,
+        ).pack(px4))
+        push_hb(mavutil.mavlink.MAV_TYPE_VTOL_TILTROTOR, 4, 19)  # GUIDED_COURSE
+        sent.clear()
+        assert mav.change_heading(120.0, timeout_ack=1.0) is True
+        assert sent[0].command == mavutil.mavlink.MAV_CMD_GUIDED_CHANGE_HEADING
+        assert sent[0].param1 == float(mavutil.mavlink.HEADING_TYPE_COURSE_OVER_GROUND)
+        assert math.isclose(sent[0].param2, 120.0, abs_tol=1e-5)
+
+        # 5. PX4 Fixed-Wing warns on non-COG heading_type, max_accel > 0, and non-GUIDED_COURSE mode
+        push_hb(mavutil.mavlink.MAV_TYPE_FIXED_WING, 4, 3)  # LOITER (not GUIDED_COURSE)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.change_heading(
+                45.0,
+                heading_type=mavutil.mavlink.HEADING_TYPE_HEADING,
+                max_accel=3.0,
+                timeout_ack=1.0,
+            ) is True
+        assert "HEADING_TYPE_COURSE_OVER_GROUND" in caplog.text
+        assert "max_accel" in caplog.text
+        assert "GUIDED_COURSE" in caplog.text
+    finally:
+        mav.close()

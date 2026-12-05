@@ -610,3 +610,52 @@ def test_px4_set_actuator_live(px4_drone):
     assert px4_drone.set_actuator(1, 0.5, timeout_ack=3) is True
     assert px4_drone.set_actuator(6, -1.0, timeout_ack=3) is True
     assert px4_drone.set_actuator(1, 0.0, timeout_ack=3) is True
+
+
+def test_px4_change_heading_live(px4_drone):
+    """Verifies PX4 multirotor change_heading() rotates yaw in LOITER (absolute + relative) on live SITL."""
+    def angular_diff_deg(a: float, b: float) -> float:
+        return abs(((a - b + 180.0) % 360.0) - 180.0)
+
+    assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        if px4_drone.arm(timeout_ack=3, timeout_arming=5):
+            break
+        time.sleep(0.5)
+    assert px4_drone.motors_armed() is True
+
+    try:
+        time.sleep(0.5)
+        assert px4_drone.takeoff(10.0, precision=1.5, timeout_ack=3, timeout_takeoff=25) is True
+        assert px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4) is True
+
+        initial_hdg = px4_drone.heading()
+        assert not math.isnan(initial_hdg)
+        target_hdg = (initial_hdg + 90.0) % 360.0
+
+        assert px4_drone.change_heading(target_hdg, timeout_ack=3) is True
+        yaw_deadline = time.monotonic() + 15.0
+        while time.monotonic() < yaw_deadline:
+            if angular_diff_deg(px4_drone.heading(), target_hdg) <= 15.0:
+                break
+            time.sleep(0.25)
+        assert angular_diff_deg(px4_drone.heading(), target_hdg) <= 15.0, (
+            f"Heading did not reach {target_hdg} deg (current={px4_drone.heading()})"
+        )
+
+        # Relative CCW rotation (-45 deg)
+        expected_rel = (px4_drone.heading() - 45.0) % 360.0
+        assert px4_drone.change_heading(45.0, relative=True, direction=-1, timeout_ack=3) is True
+        yaw_deadline = time.monotonic() + 15.0
+        while time.monotonic() < yaw_deadline:
+            if angular_diff_deg(px4_drone.heading(), expected_rel) <= 15.0:
+                break
+            time.sleep(0.25)
+        assert angular_diff_deg(px4_drone.heading(), expected_rel) <= 15.0, (
+            f"Relative heading did not reach {expected_rel} deg (current={px4_drone.heading()})"
+        )
+    finally:
+        if px4_drone.motors_armed():
+            px4_drone.land(timeout_ack=3, timeout_set_mode=5, timeout_land=45)
+        px4_drone.set_mode("LOITER", timeout_ack=3, timeout_set_mode=4)

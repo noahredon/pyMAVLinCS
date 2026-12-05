@@ -2181,37 +2181,44 @@ class _FlightControl(_System):
             target_system: int|None = None,
             **kwargs
         ) -> bool:
-        """Commands a target heading, course-over-ground, or yaw orientation in ``GUIDED`` mode.
+        """Commands a target heading, course-over-ground, or yaw orientation.
 
-        Automatically adapts to the vehicle type:
+        Automatically adapts to the autopilot and vehicle type:
 
-        - **ArduPlane (Fixed-Wing / VTOL) & PX4**: Sends ``MAV_CMD_GUIDED_CHANGE_HEADING`` to slew the aircraft's
+        - **ArduPlane (Fixed-Wing / VTOL)**: Sends ``MAV_CMD_GUIDED_CHANGE_HEADING`` to slew the aircraft's
           flight path smoothly toward the requested heading or ground course at up to ``max_accel`` centripetal
           acceleration. Pass ``heading_type=mavutil.mavlink.HEADING_TYPE_DEFAULT`` to cancel the guided heading
           override and return to normal ``GUIDED`` navigation / loitering.
+        - **PX4 (Fixed-Wing / VTOL in FW / Rover)**: Sends ``MAV_CMD_GUIDED_CHANGE_HEADING``. PX4 only accepts
+          this command when armed in ``GUIDED_COURSE`` mode with ``HEADING_TYPE_COURSE_OVER_GROUND`` (``0``);
+          ``HEADING_TYPE_HEADING`` / ``HEADING_TYPE_DEFAULT`` are denied and ``max_accel`` is ignored.
         - **ArduCopter (Multirotors)**: Sends ``MAV_CMD_CONDITION_YAW`` to rotate the vehicle's nose yaw in place
           (without changing horizontal position), supporting absolute or relative angles, custom angular rate
           (``yaw_rate``), and rotation direction (``direction``).
+        - **PX4 (Multirotors / VTOL in MC)**: Delegates to `do_reposition` with ``yaw`` in radians and
+          ``force_guided=False`` (requires ``LOITER`` mode; ``MAV_CMD_GUIDED_CHANGE_HEADING`` and
+          ``MAV_CMD_CONDITION_YAW`` are rejected by PX4 on multirotors). Supports ``relative=True`` using the
+          current heading; ``yaw_rate``, absolute ``direction``, and ``max_accel`` are ignored by PX4.
 
         Args:
             heading (float): Target heading / yaw angle in degrees (``0`` = North, ``90`` = East):
 
-                - On ArduPlane / PX4: strictly in ``[0.0, 360.0)``.
-                - On ArduCopter: in ``[0.0, 360.0]`` (absolute heading when ``relative=False``, or angular offset when ``relative=True``).
+                - On ArduPlane / PX4 FW & Rover: strictly in ``[0.0, 360.0)``.
+                - On ArduCopter / PX4 Multirotor: in ``[0.0, 360.0]`` (absolute heading when ``relative=False``, or angular offset when ``relative=True``).
 
                 Default: ``0.0``.
-            heading_type (int): [ArduPlane / PX4] ``HEADING_TYPE``:
+            heading_type (int): [ArduPlane / PX4 FW & Rover] ``HEADING_TYPE``:
 
-                - ``HEADING_TYPE_COURSE_OVER_GROUND``: Track ground course (wind-compensated).
-                - ``HEADING_TYPE_HEADING``: Vehicle magnetic/true nose heading.
-                - ``HEADING_TYPE_DEFAULT``: Cancel guided heading override.
+                - ``HEADING_TYPE_COURSE_OVER_GROUND``: Track ground course (wind-compensated; the only value accepted by PX4).
+                - ``HEADING_TYPE_HEADING``: Vehicle magnetic/true nose heading (ArduPlane only).
+                - ``HEADING_TYPE_DEFAULT``: Cancel guided heading override (ArduPlane only).
 
-                Default: ``HEADING_TYPE_COURSE_OVER_GROUND``. Ignored on ArduCopter.
-            max_accel (float): [ArduPlane / PX4] Maximum centripetal acceleration in m/s² (turn rate limit; ``>= 0``). ArduPlane clamps values below ``0.05`` to ``0.05`` m/s². Default: ``0.0``. Ignored on ArduCopter.
+                Default: ``HEADING_TYPE_COURSE_OVER_GROUND``. Ignored on ArduCopter and PX4 Multirotor.
+            max_accel (float): [ArduPlane] Maximum centripetal acceleration in m/s² (turn rate limit; ``>= 0``). ArduPlane clamps values below ``0.05`` to ``0.05`` m/s². Default: ``0.0``. Ignored on ArduCopter and PX4.
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
-            **yaw_rate (float): [ArduCopter] Yaw rotation speed in deg/s (``>= 0``; ``0.0`` uses the autopilot's default yaw slew rate). Default: ``0.0``.
-            **direction (int): [ArduCopter] Turn direction: ``-1`` (counter-clockwise), ``0`` (shortest path for absolute heading, or clockwise for relative offset), ``1`` (clockwise). Default: ``0``.
-            **relative (bool): [ArduCopter] If ``True``, ``heading`` is treated as a relative angular offset from the current yaw; if ``False``, as an absolute heading. Default: ``False``.
+            **yaw_rate (float): [ArduCopter] Yaw rotation speed in deg/s (``>= 0``; ``0.0`` uses the autopilot's default yaw slew rate). Default: ``0.0``. Ignored on PX4 (configured via ``MPC_YAWRAUTO_MAX``).
+            **direction (int): [ArduCopter / PX4 Multirotor relative] Turn direction: ``-1`` (counter-clockwise), ``0`` (shortest path for absolute heading, or clockwise for relative offset), ``1`` (clockwise). Ignored for absolute headings on PX4 Multirotor. Default: ``0``.
+            **relative (bool): [ArduCopter / PX4 Multirotor] If ``True``, ``heading`` is treated as a relative angular offset from the current yaw; if ``False``, as an absolute heading. Default: ``False``.
             **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
@@ -2220,6 +2227,7 @@ class _FlightControl(_System):
         Note:
             - On **ArduPlane**, requires ``GUIDED`` mode (and ``AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED``, enabled by default).
             - On **ArduCopter**, rotates the nose yaw in ``GUIDED`` (or ``AUTO``) mode without altering horizontal position.
+            - On **PX4**, requires ``LOITER`` mode on Multirotor / VTOL-in-MC, or ``GUIDED_COURSE`` mode on Fixed-Wing / VTOL-in-FW / Rover.
         """
         self.logger.info("Changing target heading to %s deg..", heading)
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -2241,6 +2249,14 @@ class _FlightControl(_System):
         is_arducopter = (
             autopilot == mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
             and vehicle_type in self._COPTER_MAV_TYPES
+        )
+        is_px4 = (autopilot == mavutil.mavlink.MAV_AUTOPILOT_PX4)
+        is_px4_mc = is_px4 and (
+            vehicle_type in self._COPTER_MAV_TYPES
+            or (
+                vehicle_type in self._VTOL_MAV_TYPES
+                and self.vtol_state(source_system=target_system) == mavutil.mavlink.MAV_VTOL_STATE_MC
+            )
         )
 
         # ArduCopter (Multirotors): MAV_CMD_CONDITION_YAW
@@ -2289,7 +2305,58 @@ class _FlightControl(_System):
                 self.logger.error("CONDITION_YAW failed or denied")
             return bool(accepted)
 
-        # ArduPlane / PX4 / other: MAV_CMD_GUIDED_CHANGE_HEADING
+        # PX4 Multirotor (or VTOL in MC state): MAV_CMD_DO_REPOSITION with yaw in radians
+        if is_px4_mc:
+            yaw_rate = kwargs.get('yaw_rate', 0.0)
+            direction = kwargs.get('direction', 0)
+            relative = kwargs.get('relative', False)
+
+            if isinstance(heading, bool) or not isinstance(heading, (int, float)) or not math.isfinite(heading) or heading < 0.0 or heading > 360.0:
+                self.logger.error("Invalid target yaw angle: %s (must be in [0.0, 360.0])", heading)
+                return False
+            if isinstance(yaw_rate, bool) or not isinstance(yaw_rate, (int, float)) or not math.isfinite(yaw_rate) or yaw_rate < 0.0:
+                self.logger.error("Invalid yaw_rate: %s (must be >= 0)", yaw_rate)
+                return False
+            if isinstance(direction, bool) or not isinstance(direction, int) or direction not in (-1, 0, 1):
+                self.logger.error("Invalid yaw direction: %s (must be -1, 0, or 1)", direction)
+                return False
+            if not isinstance(relative, bool):
+                self.logger.error("Invalid relative flag: %s (must be bool)", relative)
+                return False
+
+            if yaw_rate > 0.0:
+                self.logger.warning("PX4 multirotor change_heading() via DO_REPOSITION ignores yaw_rate=%s (use MPC_YAWRAUTO_MAX)", yaw_rate)
+            if not relative and direction != 0:
+                self.logger.warning("PX4 multirotor change_heading() via DO_REPOSITION ignores direction=%s for absolute headings", direction)
+            if math.isfinite(max_accel) and max_accel > 0.0:
+                self.logger.warning("PX4 multirotor change_heading() ignores max_accel=%s", max_accel)
+
+            cur_mode = self.mode(source_system=target_system)
+            if cur_mode not in ("LOITER", "UNKNOWN"):
+                self.logger.warning("PX4 multirotor change_heading() via DO_REPOSITION requires LOITER mode (current: %s)", cur_mode)
+
+            if relative:
+                curr_hdg = self.heading(source_system=target_system)
+                if math.isnan(curr_hdg):
+                    curr_yaw = self.angles(source_system=target_system).yaw
+                    if not math.isnan(curr_yaw):
+                        curr_hdg = math.degrees(curr_yaw) % 360.0
+                if math.isnan(curr_hdg):
+                    self.logger.error("Cannot compute relative heading on PX4: current heading unavailable")
+                    return False
+                sign = -1.0 if direction == -1 else 1.0
+                target_heading = (curr_hdg + sign * float(heading)) % 360.0
+            else:
+                target_heading = float(heading) % 360.0
+
+            return self.do_reposition(
+                yaw=math.radians(target_heading),
+                force_guided=False,
+                target_system=target_system,
+                timeout_ack=timeout_ack,
+            )
+
+        # ArduPlane / PX4 FW & Rover / other: MAV_CMD_GUIDED_CHANGE_HEADING
         valid_types = (
             mavutil.mavlink.HEADING_TYPE_COURSE_OVER_GROUND,
             mavutil.mavlink.HEADING_TYPE_HEADING,
@@ -2304,6 +2371,18 @@ class _FlightControl(_System):
         if not math.isfinite(max_accel) or max_accel < 0.0:
             self.logger.error("Invalid max_accel: %s (must be >= 0)", max_accel)
             return False
+
+        if is_px4:
+            if heading_type != mavutil.mavlink.HEADING_TYPE_COURSE_OVER_GROUND:
+                self.logger.warning(
+                    "PX4 GUIDED_CHANGE_HEADING only supports HEADING_TYPE_COURSE_OVER_GROUND (0); heading_type=%s will be denied",
+                    heading_type,
+                )
+            if max_accel > 0.0:
+                self.logger.warning("PX4 GUIDED_CHANGE_HEADING ignores max_accel=%s", max_accel)
+            cur_mode = self.mode(source_system=target_system)
+            if cur_mode not in ("GUIDED_COURSE", "UNKNOWN"):
+                self.logger.warning("PX4 GUIDED_CHANGE_HEADING requires GUIDED_COURSE mode (current: %s)", cur_mode)
 
         self.master.mav.command_int_send(
             target_system, # target_system
