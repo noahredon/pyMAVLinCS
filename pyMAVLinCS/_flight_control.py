@@ -170,6 +170,7 @@ class _FlightControl(_System):
                 - ``PARACHUTE_ENABLE``: Enable automatic parachute release.
                 - ``PARACHUTE_RELEASE``: Immediately release the parachute (default).
             target_system (int|None): Target MAVLink system ID. Defaults to the master's ID.
+            **target_component (int): Target MAVLink component ID. Defaults to ``MAV_COMP_ID_AUTOPILOT1`` (pass ``MAV_COMP_ID_PARACHUTE`` to address an external MAVLink parachute controller).
             **timeout_ack (float|None): ``COMMAND_ACK`` waiting timeout in seconds. ``0`` skips waiting (returns ``False``). ``None`` means no timeout. Default: ``2``.
 
         Returns:
@@ -179,9 +180,13 @@ class _FlightControl(_System):
             - Supported on **ArduPilot** (requires firmware built with ``HAL_PARACHUTE_ENABLED``).
             - On ArduPlane, ``PARACHUTE_RELEASE`` is rejected (returns ``False``) if the parachute is disabled (``CHUTE_ENABLED = 0``), already released, or below ``CHUTE_ALT_MIN`` once airborne.
             - On ArduPilot, releasing the parachute also automatically deploys the landing gear if ``AP_LANDINGGEAR_ENABLED``.
+            - **Not natively supported on PX4 Autopilot**: PX4's Commander returns ``MAV_RESULT_UNSUPPORTED`` for incoming
+              ``MAV_CMD_DO_PARACHUTE`` commands (PX4 only triggers parachutes via ``MAV_CMD_DO_FLIGHTTERMINATION``).
+              Pass ``target_component=mavutil.mavlink.MAV_COMP_ID_PARACHUTE`` to address an external MAVLink parachute module directly.
         """
         self.logger.info("Sending DO_PARACHUTE (action=%s)..", action)
         timeout_ack = kwargs.get('timeout_ack', 2)
+        target_component = kwargs.get('target_component', mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
         if self.mission_ended:
             self.logger.critical("Mission stopped: Unable to send parachute command")
             return False
@@ -203,13 +208,25 @@ class _FlightControl(_System):
                 action,
             )
             return False
+        if isinstance(target_component, bool) or not isinstance(target_component, int) or not (0 <= target_component <= 255):
+            self.logger.error("Invalid target_component: %s (must be an int in [0, 255])", target_component)
+            return False
 
         if target_system is None:
             target_system = self.master.target_system
 
+        if (
+            target_component == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+            and self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4
+        ):
+            self.logger.warning(
+                "PX4 autopilot does not accept incoming MAV_CMD_DO_PARACHUTE (returns UNSUPPORTED); "
+                "use MAV_CMD_DO_FLIGHTTERMINATION or pass target_component=MAV_COMP_ID_PARACHUTE for an external parachute module"
+            )
+
         self.master.mav.command_long_send(
             target_system, # target_system
-            mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1, # target_component
+            target_component, # target_component
             mavutil.mavlink.MAV_CMD_DO_PARACHUTE, # command
             0, # confirmation
             float(action), # param1 (PARACHUTE_ACTION)
@@ -219,7 +236,8 @@ class _FlightControl(_System):
         accepted = self.wait_command_ack(
             command=mavutil.mavlink.MAV_CMD_DO_PARACHUTE,
             source_system=target_system,
-            timeout=timeout_ack
+            timeout=timeout_ack,
+            source_component=target_component,
         )
         if accepted:
             self.logger.info("Parachute command accepted (action=%s)", action)
@@ -250,8 +268,10 @@ class _FlightControl(_System):
             bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Supported across ArduPilot vehicles when compiled with ``AP_LANDINGGEAR_ENABLED``.
+            - Supported across **ArduPilot** vehicles when compiled with ``AP_LANDINGGEAR_ENABLED``.
             - Physical servo actuation on ArduPilot requires ``LGR_ENABLE = 1`` and a servo channel assigned to landing gear control (``SERVOn_FUNCTION = 29``).
+            - **Not supported on PX4**: PX4 returns ``MAV_RESULT_UNSUPPORTED`` for ``MAV_CMD_AIRFRAME_CONFIGURATION``
+              (landing gear on PX4 is managed automatically by ``FlightModeManager`` or via RC switch).
         """
         self.logger.info("Setting landing gear (deploy=%s, id=%s)..", deploy, landing_gear_id)
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -273,6 +293,12 @@ class _FlightControl(_System):
 
         if target_system is None:
             target_system = self.master.target_system
+
+        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            self.logger.warning(
+                "PX4 does not support MAV_CMD_AIRFRAME_CONFIGURATION for landing gear control (returns UNSUPPORTED); "
+                "landing gear on PX4 is managed by FlightModeManager / RC"
+            )
 
         # MAV_CMD_AIRFRAME_CONFIGURATION param2: 0 = Down/Deploy, 1 = Up/Retract
         gear_position = 0.0 if deploy else 1.0

@@ -1884,8 +1884,9 @@ class _Missions(_FlightControl):
             bool: ``True`` if the command was accepted by the flight controller, ``False`` otherwise.
 
         Note:
-            - Supported on ArduPlane and ArduCopter.
+            - Supported on **ArduPlane** and **ArduCopter**.
             - Fails (returns ``False``) if no ``MAV_CMD_DO_RETURN_PATH_START`` segment with valid waypoints is present in the uploaded mission.
+            - **Not supported on PX4**: PX4 returns ``MAV_RESULT_UNSUPPORTED`` for ``MAV_CMD_DO_RETURN_PATH_START``.
         """
         self.logger.info("Starting mission return path (DO_RETURN_PATH_START)..")
         timeout_ack = kwargs.get('timeout_ack', 2)
@@ -1901,6 +1902,9 @@ class _Missions(_FlightControl):
 
         if target_system is None:
             target_system = self.master.target_system
+
+        if self.autopilot_int(source_system=target_system) == mavutil.mavlink.MAV_AUTOPILOT_PX4:
+            self.logger.warning("PX4 does not support MAV_CMD_DO_RETURN_PATH_START (returns UNSUPPORTED)")
 
         self.master.mav.command_long_send(
             target_system, # target_system

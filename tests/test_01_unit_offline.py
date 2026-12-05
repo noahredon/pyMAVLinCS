@@ -5996,3 +5996,83 @@ def test_px4_do_go_around_warnings_offline(caplog):
         assert "PX4" not in caplog.text
     finally:
         mav.close()
+
+
+def test_px4_unsupported_commands_warnings_and_parachute_compid_offline(caplog):
+    """Tests PX4 unsupported warnings for release_parachute(), set_landing_gear(), do_return_path_start(), and parachute target_component."""
+    mav = MAVLinCS(address="udpin:127.0.0.1:0", timeout_heartbeat=0, pos_rate=0, mavlogfile=None)
+    try:
+        mav.master.target_system = 1
+        ap = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1)
+        chute = mavutil.mavlink.MAVLink(None, srcSystem=1, srcComponent=mavutil.mavlink.MAV_COMP_ID_PARACHUTE)
+        sent = []
+
+        def inject(pkt):
+            msg = mav.master.mav.parse_char(pkt)
+            assert msg is not None
+            mav.master.post_message(msg)
+            mav.mavthread.push_msg(msg)
+
+        def on_send(m):
+            if m.get_type() == "COMMAND_LONG":
+                sent.append(m)
+                if m.target_component == mavutil.mavlink.MAV_COMP_ID_PARACHUTE:
+                    inject(chute.command_ack_encode(
+                        m.command, mavutil.mavlink.MAV_RESULT_ACCEPTED, 0, 0,
+                        mav.master.source_system, mav.master.source_component,
+                    ).pack(chute))
+                else:
+                    res = (
+                        mavutil.mavlink.MAV_RESULT_UNSUPPORTED
+                        if mav.autopilot_int() == mavutil.mavlink.MAV_AUTOPILOT_PX4
+                        else mavutil.mavlink.MAV_RESULT_ACCEPTED
+                    )
+                    inject(ap.command_ack_encode(
+                        m.command, res, 0, 0,
+                        mav.master.source_system, mav.master.source_component,
+                    ).pack(ap))
+
+        mav.set_additional_send_callback(on_send)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_PX4,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+
+        # 1. release_parachute() to AUTOPILOT1 warns on PX4; external MAV_COMP_ID_PARACHUTE succeeds without warning
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.release_parachute(timeout_ack=1.0) is False
+        assert "MAV_CMD_DO_PARACHUTE" in caplog.text and "UNSUPPORTED" in caplog.text
+
+        caplog.clear()
+        sent.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.release_parachute(target_component=mavutil.mavlink.MAV_COMP_ID_PARACHUTE, timeout_ack=1.0) is True
+        assert sent[0].target_component == mavutil.mavlink.MAV_COMP_ID_PARACHUTE
+        assert caplog.text == ""
+        assert mav.release_parachute(target_component=999, timeout_ack=1.0) is False
+
+        # 2. set_landing_gear() and do_return_path_start() warn clearly on PX4
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.set_landing_gear(True, timeout_ack=1.0) is False
+        assert "MAV_CMD_AIRFRAME_CONFIGURATION" in caplog.text and "UNSUPPORTED" in caplog.text
+
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.do_return_path_start(timeout_ack=1.0) is False
+        assert "MAV_CMD_DO_RETURN_PATH_START" in caplog.text and "UNSUPPORTED" in caplog.text
+
+        # 3. ArduPilot logs zero PX4 warnings (zero regression)
+        inject(ap.heartbeat_encode(
+            mavutil.mavlink.MAV_TYPE_FIXED_WING, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, 0, mavutil.mavlink.MAV_STATE_ACTIVE,
+        ).pack(ap))
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            assert mav.release_parachute(timeout_ack=1.0) is True
+            assert mav.set_landing_gear(True, timeout_ack=1.0) is True
+            assert mav.do_return_path_start(timeout_ack=1.0) is True
+        assert "PX4" not in caplog.text
+    finally:
+        mav.close()
